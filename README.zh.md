@@ -1,5 +1,7 @@
 # Frame 指尖调校
 
+**Linux x64 测试分支** · [安装指南](docs/linux-port.md) · [GitHub Actions 构建](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Alinux)
+
 [English](README.md) · **简体中文** · [日本語](README.jp.md)
 
 [下载 Windows x64 单文件版 v1.1.0](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [验证构建来源](#验证-github-actions-构建来源)

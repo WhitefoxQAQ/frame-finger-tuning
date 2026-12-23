@@ -376,9 +376,26 @@ fn style(ctx: &e::Context) {
     let font_paths: Vec<PathBuf> = {
         let fonts = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join("Fonts");
         let names = if language::code() == "ja" {
-            vec!["YuGothM.ttc", "msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc", "msjh.ttc", "meiryo.ttc", "msgothic.ttc"]
+            vec![
+                "YuGothM.ttc",
+                "msyh.ttc",
+                "msyh.ttf",
+                "simhei.ttf",
+                "simsun.ttc",
+                "msjh.ttc",
+                "meiryo.ttc",
+                "msgothic.ttc",
+            ]
         } else {
-            vec!["msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc", "msjh.ttc", "meiryo.ttc", "msgothic.ttc"]
+            vec![
+                "msyh.ttc",
+                "msyh.ttf",
+                "simhei.ttf",
+                "simsun.ttc",
+                "msjh.ttc",
+                "meiryo.ttc",
+                "msgothic.ttc",
+            ]
         };
         names.into_iter().map(|n| fonts.join(n)).collect()
     };
@@ -391,9 +408,19 @@ fn style(ctx: &e::Context) {
             "/usr/local/share/fonts",
         ];
         let names = if language::code() == "ja" {
-            vec!["NotoSansCJKjp-Regular.otf", "NotoSansCJK-Regular.otf", "NotoSansJP-Regular.otf", "NotoSans-Regular.ttf"]
+            vec![
+                "NotoSansCJKjp-Regular.otf",
+                "NotoSansCJK-Regular.otf",
+                "NotoSansJP-Regular.otf",
+                "NotoSans-Regular.ttf",
+            ]
         } else {
-            vec!["NotoSansCJKsc-Regular.otf", "NotoSansCJK-Regular.otf", "NotoSans-Regular.ttf", "DejaVuSans.ttf"]
+            vec![
+                "NotoSansCJKsc-Regular.otf",
+                "NotoSansCJK-Regular.otf",
+                "NotoSans-Regular.ttf",
+                "DejaVuSans.ttf",
+            ]
         };
         dirs.iter()
             .flat_map(|d| names.iter().map(move |n| PathBuf::from(d).join(n)))
@@ -716,6 +743,7 @@ struct Desk {
     disabled: bool,
     log: VecDeque<String>,
     opened: Instant,
+    prompt: Option<(String, mpsc::Sender<bool>)>,
     restart: Option<(bool, mpsc::Sender<bool>)>,
     confirm: Option<&'static str>,
     preview: Option<PathBuf>,
@@ -784,7 +812,7 @@ impl Desk {
         while let Some(rx) = &job.rx {
             match rx.try_recv() {
                 Ok(Event::Step(s)) => self.record(s),
-                Ok(Event::Restart { decision, .. }) => {
+                Ok(Event::Restart { decision, .. } | Event::Prompt { decision, .. }) => {
                     let _ = decision.send(false);
                     return;
                 }
@@ -1013,6 +1041,7 @@ impl Desk {
                 Err(_) => Event::Done(Err("操作已停止，请重试。")),
             };
             match event {
+                Event::Prompt { text, decision } => self.prompt = Some((text, decision)),
                 Event::Restart {
                     streaming,
                     decision,
@@ -1575,6 +1604,42 @@ impl eframe::App for Desk {
                         );
                     });
             });
+        if let Some((text, _)) = &self.prompt {
+            let mut answer = ctx
+                .input(|i| i.key_pressed(e::Key::Escape) || i.viewport().close_requested())
+                .then_some(false);
+            let id = e::Id::new("headset-consent");
+            e::Modal::new(id)
+                .frame(
+                    e::Frame::new()
+                        .fill(PANEL)
+                        .stroke(Stroke::new(1.0_f32, EDGE))
+                        .inner_margin(22)
+                        .corner_radius(14.),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(510.);
+                    ui.add(
+                        e::Label::new(e::RichText::new(text).size(17.).color(TEXT))
+                            .wrap()
+                            .selectable(true),
+                    );
+                    ui.add_space(14.);
+                    ui.horizontal(|ui| {
+                        if button(ui, "取消", 200., false) {
+                            answer = Some(false);
+                        }
+                        if button(ui, "确认并继续", 290., true) {
+                            answer = Some(true);
+                        }
+                    });
+                });
+            if let Some(value) = answer {
+                if let Some((_, reply)) = self.prompt.take() {
+                    let _ = reply.send(value);
+                }
+            }
+        }
         if let Some((streaming, _)) = &self.restart {
             let mut answer =
                 if ctx.input(|i| i.key_pressed(e::Key::Escape) || i.viewport().close_requested()) {
@@ -1807,6 +1872,18 @@ pub fn open(args: &[String]) -> io::Result<()> {
                 next: Instant::now(),
                 notice: None,
                 busy: None,
+                prompt: if preview.is_some() && args.get(5).is_some_and(|s| s == "trust") {
+                    Some((
+                        format!(
+                            "{}\n\nsteamos@192.0.2.1\nSHA256:example-for-preview-only\n\n{}",
+                            tr("首次连接，请核对头显的 SSH 指纹。"),
+                            tr("仅在确认是自己的头显后继续。")
+                        ),
+                        mpsc::channel().0,
+                    ))
+                } else {
+                    None
+                },
                 restart: if demo_restart {
                     Some((true, mpsc::channel().0))
                 } else {

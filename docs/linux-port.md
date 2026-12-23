@@ -1,114 +1,29 @@
-# Linux PC port
+# Linux x64 testing
 
-The headset side was already Linux (ARM64): `scripts/build-headset.sh`
-builds the C++/Rust headset driver on a Steam Frame. This port covers
-the **PC side** that was Windows-only: the `FrameFingerTuning` GUI /
-CLI, the `FrameCurlAuto` relay, and the `driver_framecurl_link`
-SteamVR driver.
+This branch builds on [SpeedyGwen’s Linux port in PR #15](https://github.com/WhitefoxQAQ/frame-finger-tuning/pull/15). The desktop app, sync receiver and SteamVR driver run on a Linux x86-64 PC. Windows and Linux embed the same Steam Frame ARM64 archive from each build.
 
-## Build
+## Try the test build
 
-```sh
-# On a Steam Frame, produce the ARM64 headset package (unchanged):
-sh scripts/build-headset.sh
+1. Start SteamVR once on the PC to create its configuration. Close it before installing if possible. The test build targets native Steam and SteamVR on a glibc desktop with X11 or Wayland. Flatpak and other sandboxed installations have not been verified.
+2. Sign in to GitHub and open a successful [Linux branch build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Alinux). Download **FrameFingerTuning-Linux-x64** and unzip it. In the extracted folder, run the following commands.
 
-# On the Linux PC, with that package:
-sh scripts/build-linux.sh /path/to/FrameFingerTuning-ARM64.tar.gz
-```
+   ```sh
+   sha256sum -c *-SHA256SUMS.txt
+   tar -xzf FrameFingerTuning-*-Linux-x64-test.tar.gz
+   ./FrameFingerTuning
+   ```
 
-Outputs land in `build/linux/`:
+3. Enable SSH on the headset using [Valve’s setup guide](https://partner.steamgames.com/doc/steamhardware/steamframe/setup). Enter its IP and password, then select **Install** or **Upgrade**. Check the SSH fingerprint in the app before accepting. Confirm the headset SteamVR restart when ready. If PC SteamVR was running during installation, restart it once.
+4. Connect Steam Link, wake both controllers and check the left and right submission rates. Calibrate in the headset. If tracking stops, open **Activity log** and check for input conflicts. Remove private information before sharing logs.
 
-- `build/linux/target/release/FrameFingerTuning` — GUI + `--cli`
-- `build/linux/target/release/FrameCurlAuto` — SteamVR-launched relay
-- `build/linux/driver_framecurl_link.so` — SteamVR driver
+## Login and pairing
 
-Prerequisites: Rust, Python 3, `pkg-config` (used by the GUI's
-X11/Wayland backends via `eframe`), and a SteamVR installation that
-has run once so `~/.config/openvr/openvrpaths.vrpath` exists.
+**Save login** is optional. On Linux it uses `/usr/bin/secret-tool` and a running Secret Service keyring. Install `libsecret-tools` on Ubuntu or `libsecret` on Arch if needed. A failed save leaves the current SSH session usable. No SSH password is written to a local JSON file. If you tested an earlier Linux port, remove its old credential JSON files yourself after checking their contents. This build does not import them.
 
-Compile-only smoke test without a headset package (the embedded
-payload is a dummy; `--check` verifies the dummy, never ship it):
+The separate sync pairing file `peer.bin` uses owner-only permissions (0600) in `$XDG_DATA_HOME/FrameCurlLink` or `~/.local/share/FrameCurlLink`. Keep that directory private. SteamVR paths come from `$XDG_CONFIG_HOME/openvr/openvrpaths.vrpath` or `~/.config/openvr/openvrpaths.vrpath`. Use **Uninstall** to remove both drivers and unpair. Removing just the PC driver keeps the pairing.
 
-```sh
-FRAME_DUMMY_BUNDLE=1 sh scripts/build-linux.sh
-```
+## Build from source
 
-## What changed, per file
+Use Rust 1.100.0, a C/C++ toolchain, pkg-config, X11, Wayland, EGL and OpenGL development libraries. Download the `headset-arm64` artifact from the same commit, or build it with `scripts/build-headset.sh` on Linux ARM64. Run `sh scripts/build-linux.sh /path/to/FrameFingerTuning-ARM64.tar.gz`. The executable is `build/linux/target/release/FrameFingerTuning`. Its `--check` output should match the size and SHA-256 of the supplied archive.
 
-| Area | Windows | Linux |
-| --- | --- | --- |
-| App data dir (`local()`) | `%LOCALAPPDATA%` | `$XDG_DATA_HOME` or `~/.local/share` |
-| SteamVR registry | `%LOCALAPPDATA%\openvr\openvrpaths.vrpath` | `$XDG_CONFIG_HOME/openvr/openvrpaths.vrpath` or `~/.config/openvr/` (`openvr_paths()`) |
-| `vrpathreg` | `bin/win64/vrpathreg.exe` | `bin/linux64/vrpathreg` |
-| PC driver | `bin/win64/driver_framecurl_link.dll` | `bin/linux64/driver_framecurl_link.so` |
-| Auto-sync manifest | `binary_path_windows` | `binary_path_linux` |
-| `libopenvr_api` | `openvr_api.dll` | `libopenvr_api.so` |
-| `vrserver` detection | ToolHelp32 `vrserver.exe` | `/proc` scan for `vrserver` |
-| Pairing secret | DPAPI `CryptProtectData` | `peer.bin` with mode `0600` (no DPAPI equivalent; file permissions are the only protection) |
-| Saved SSH login | Credential Manager | Per-entry JSON files, dirs `0700` / files `0600`, under the data dir (`credentials/`); no libsecret dependency |
-| Pair ID randomness | BCrypt | `/dev/urandom` |
-| `ssh` client | `%SystemRoot%\System32\OpenSSH\ssh.exe` | `ssh` from `PATH` |
-| Fingerprint confirmation | `MessageBoxW` | Terminal `[y/N]` prompt (non-interactive stdin declines) |
-| Fonts | `%SystemRoot%\Fonts` | `/usr/share/fonts/...` (Noto CJK preferred) |
-| Relay timer | `winmm` `timeBeginPeriod` | No-op; 10 ms sleep loop |
-| `eframe` | `glow` only | `glow` + `x11` + `wayland` (winit needs a backend on Linux) |
-
-## PC driver hook (`src/curl/pc.rs`)
-
-The driver replaces the `UpdateSkeleton` function pointer in the
-`IVRDriverInput_005` table with a filtering wrapper, then restores it
-on cleanup. Windows used `VirtualQuery`/`VirtualProtect` and required
-the slot and code pages to belong to the main module with exact
-access values. The Linux version preserves the same checks via
-`/proc/self/maps` + `mprotect`:
-
-- the slot page must be writable and belong to the main executable
-  (`/proc/self/exe`, compared by canonical path),
-- the target function must be executable code in the same file,
-- the page is made writable for the single atomic swap, then
-  restored to its original permissions.
-
-Any failed check leaves the original function untouched and reports
-`unsupported-layout`, exactly as on Windows. Unit tests cover the
-`/proc/self/maps` parser and permission mapping.
-
-## Verified on this machine (x86_64 Linux, real SteamVR installed)
-
-- `sh scripts/build-linux.sh` (dummy bundle): full build passes.
-- `cargo test --release`: 9 passed (FrameCurlAuto), 29 passed /
-  3 ignored (FrameFingerTuning).
-- `src/curl/lib.rs` tests: 33 passed. `src/curl/pc.rs` tests: 7 passed.
-- `FrameFingerTuning --check` prints the embedded bundle size +
-  SHA-256. The GUI launches and stays alive.
-- `--auto-state` against the live `vrserver` reaches
-  `VR_InitInternal`; this instance returned SteamVR error 121
-  (`NoServerForBackgroundApp`) / 215 (`WirelessHmdNotConnected`) when
-  no HMD session was present, so the live application-registration
-  path is still untested in a real Steam Link session. The offline
-  path (SteamVR closed) is covered by `pc_config` unit tests and was
-  used for the real install.
-
-## Verified live against a Steam Frame over USB (10.86.200.233)
-
-- Headset ARM64 package built on the device (`build-headset.sh`,
-  33 device-side tests pass) and installed via the Linux CLI:
-  driver registered, SteamVR restarted, `startup-ready`.
-- PC driver loads and hooks: `status.txt` reports
-  `ready devices=[...] seen>0`; `connect: done ok=true` in
-  `debug.txt`. The hook initially rejected the input vtable because
-  it lives in an `r--p` (RELRO-finalized) page on Linux; see the
-  commit fixing the writability pre-check.
-- Pairing completed over USB; `FrameCurlAuto` run manually connects
-  with `mode=13 hands=3` and the driver submits (`submitted=[1166,
-  1165]`). Autosync is registered offline (`registered=true
-  auto=true offline=true`); the relay autolaunches on the next fresh
-  SteamVR start with an HMD session.
-
-## Not verified
-
-- Finger pose quality in a game over Steam Link (needs a headset
-  session + game). The relay/driver/hook chain itself is proven.
-- Windows build: the Windows code paths are gated behind
-  `#[cfg(windows)]` and were not recompiled here. `cargo check`
-  for `x86_64-pc-windows-gnu` would be needed to confirm; it was
-  not available in this environment.
+The public workflow tests a disposable keyring and renders a sample SSH confirmation dialog under Xvfb. Hardware checks still require SteamVR and a headset. Please report the distribution, desktop session, and whether the problem occurs during setup, automatic connection or tracking.

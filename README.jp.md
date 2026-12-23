@@ -1,5 +1,7 @@
 # Frame Finger Tuning
 
+**Linux x64 テストブランチ** · [導入手順](docs/linux-port.md) · [GitHub Actions ビルド](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Alinux)
+
 [English](README.md) · [简体中文](README.zh.md) · **日本語**
 
 [Windows x64 版 v1.1.0 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [ビルドの検証](#github-actions-ビルドの検証)

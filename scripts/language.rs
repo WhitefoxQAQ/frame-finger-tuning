@@ -265,6 +265,8 @@ pub fn tr(s: &str) -> &str {
 "若没有上一个版本，将卸载本次安装。"=>["This removes the installation if there is no earlier version.","以前のバージョンがない場合は削除します。"],
 "原校准设置会保留。"=>["Your calibration will be kept.","調整結果は保持されます。"],
 "重启 SteamVR 后驱动将不再加载。"=>["The driver will stop loading after SteamVR restarts.","SteamVR の再起動後は読み込まれません。"],
+"无法保存登录信息。请检查 secret-tool 和系统密钥环。本次操作将继续。"=>["Login not saved. Check secret-tool and your keyring. Continuing this session.","ログインを保存できません。secret-tool とキーリングを確認してください。処理は続行します。"],
+"确认并继续"=>["Confirm and continue","確認して続行"],
 "取消"=>["Cancel","キャンセル"],
 "确认"=>["Confirm","確認"],
 "操作完成，返回调校中心查看状态。"=>["Done. Return to the control panel.","完了しました。設定画面に戻ってください。"],

@@ -1,11 +1,11 @@
 use super::*;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     ffi::{c_char, c_void, CString},
     thread,
     time::Duration,
 };
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 type S = *const c_char;
 type E = i32;
 #[repr(C)]
@@ -35,9 +35,13 @@ pub fn manifest(cmd: &str) -> io::Result<()> {
 }
 fn auto_name() -> &'static str {
     #[cfg(windows)]
-    { "FrameCurlAuto.exe" }
+    {
+        "FrameCurlAuto.exe"
+    }
     #[cfg(not(windows))]
-    { "FrameCurlAuto" }
+    {
+        "FrameCurlAuto"
+    }
 }
 fn manifest_binary_field(exe: &std::path::Path) -> serde_json::Value {
     #[cfg(windows)]
@@ -171,10 +175,9 @@ pub fn manifest_status(cmd: &str) -> io::Result<bool> {
         if cmd == "enable" || cmd == "launch" {
             let code = (a.launch)(k);
             if code != 0 {
-                #[cfg(windows)]
-                let mut cmd = Command::new(&exe).creation_flags(0x08000000);
-                #[cfg(not(windows))]
                 let mut cmd = Command::new(&exe);
+                #[cfg(windows)]
+                cmd.creation_flags(0x08000000);
                 cmd.stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -205,8 +208,10 @@ fn pair_id() -> io::Result<String> {
     #[cfg(unix)]
     {
         use std::io::Read as _;
-        let mut f = std::fs::File::open("/dev/urandom").map_err(|_| io::Error::other("随机数生成失败"))?;
-        f.read_exact(&mut bytes).map_err(|_| io::Error::other("随机数生成失败"))?;
+        let mut f =
+            std::fs::File::open("/dev/urandom").map_err(|_| io::Error::other("随机数生成失败"))?;
+        f.read_exact(&mut bytes)
+            .map_err(|_| io::Error::other("随机数生成失败"))?;
     }
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }

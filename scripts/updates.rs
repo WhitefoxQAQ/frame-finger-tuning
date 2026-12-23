@@ -1,7 +1,9 @@
 //! Check public release metadata only, never fetch or launch an executable.
-use std::{env, path::PathBuf, process::Command, sync::mpsc, thread};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+#[cfg(windows)]
+use std::path::PathBuf;
+use std::{env, process::Command, sync::mpsc, thread};
 const API: &str = "https://api.github.com/repos/WhitefoxQAQ/frame-finger-tuning/releases/latest";
 pub const PAGE: &str = "https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/latest";
 

@@ -1,5 +1,5 @@
 //! Password authentication for the foreground control panel. No password is
-//! passed to a process, embedded in a command, or included in a UI event.
+//! embedded in a command or included in a UI event.
 use super::{
     credentials::{self, Secret},
     language::tr,
@@ -13,10 +13,6 @@ use russh::{
 use std::{
     sync::{mpsc::Sender, Arc, OnceLock},
     time::Duration,
-};
-#[cfg(all(not(test), windows))]
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO,
 };
 use zeroize::Zeroizing;
 pub const USER: &str = "steamos";
@@ -40,6 +36,10 @@ pub enum Event {
     Detail(String),
     Owner(String),
     Candidate(String),
+    Prompt {
+        text: String,
+        decision: Sender<bool>,
+    },
     Restart {
         streaming: bool,
         decision: Sender<bool>,
@@ -369,40 +369,14 @@ impl TraceReader {
         }
     }
 }
-fn confirm(text: &str) -> bool {
-    #[cfg(test)]
-    {
-        let _ = text;
-        false
-    }
-    #[cfg(all(not(test), windows))]
-    {
-        let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-        unsafe {
-            MessageBoxW(
-                std::ptr::null_mut(),
-                w(text).as_ptr(),
-                w(tr("Frame 指尖调校")).as_ptr(),
-                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-            ) == IDYES
-        }
-    }
-    // Linux has no MessageBox in this dependency set; ask on the
-    // terminal that started the operation. A non-interactive caller
-    // (stdin not a tty / EOF) safely declines.
-    #[cfg(all(not(test), not(windows)))]
-    {
-        use std::io::Write as _;
-        eprintln!("{text}\n[y/N] ");
-        let _ = std::io::stderr().flush();
-        let mut line = String::new();
-        if std::io::stdin().read_line(&mut line).is_err() {
-            return false;
-        }
-        matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-    }
+// The GUI worker waits for an explicit decision. Closing the dialog or
+// losing the UI must never imply consent. The OpenSSH CLI uses its own UI.
+fn confirm(tx: &Sender<Event>, text: String) -> bool {
+    let (decision, answer) = std::sync::mpsc::channel();
+    tx.send(Event::Prompt { text, decision }).is_ok() && answer.recv() == Ok(true)
 }
 struct Host {
+    tx: Sender<Event>,
     ip: Ipv4Addr,
     pin: Option<String>,
     fingerprint: Arc<OnceLock<String>>,
@@ -425,14 +399,17 @@ impl client::Handler for Host {
             (_, Err(_)) => false,
             (Some(pin), _) => pin == &fp,
             (None, Ok(true)) => true,
-            (None, Ok(false)) => confirm(&format!(
-                "{}\n\n{}@{}\n{}\n\n{}",
-                tr("首次连接，请核对头显的 SSH 指纹。"),
-                USER,
-                self.ip,
-                fp,
-                tr("仅在确认是自己的头显后继续。")
-            )),
+            (None, Ok(false)) => confirm(
+                &self.tx,
+                format!(
+                    "{}\n\n{}@{}\n{}\n\n{}",
+                    tr("首次连接，请核对头显的 SSH 指纹。"),
+                    USER,
+                    self.ip,
+                    fp,
+                    tr("仅在确认是自己的头显后继续。")
+                ),
+            ),
         };
         if trusted {
             let _ = self.fingerprint.set(fp);
@@ -460,6 +437,7 @@ impl Connection {
         let fingerprint = Arc::new(OnceLock::new());
         let rejected = Arc::new(OnceLock::new());
         let handler = Host {
+            tx: tx.clone(),
             ip,
             pin,
             fingerprint: fingerprint.clone(),
@@ -651,7 +629,10 @@ fn problem(code: &str) -> &'static str {
         _ => REMOTE,
     }
 }
-fn manifest_binary_value<'a>(app: &'a serde_json::Value, _root: &std::path::Path) -> Option<&'a str> {
+fn manifest_binary_value<'a>(
+    app: &'a serde_json::Value,
+    _root: &std::path::Path,
+) -> Option<&'a str> {
     #[cfg(windows)]
     {
         app["binary_path_windows"].as_str()
@@ -691,9 +672,7 @@ fn pc_files_current(root: &std::path::Path, paths: &serde_json::Value) -> bool {
         && fs::read_to_string(dir.join("driver.vrdrivermanifest"))
             .is_ok_and(|m| m.trim() == MANIFEST)
         && fs::read(driver_file(&dir)).ok().as_deref() == Some(super::DRIVER)
-        && fs::read(root.join(auto_name()))
-            .ok()
-            .as_deref()
+        && fs::read(root.join(auto_name())).ok().as_deref()
             == Some(include_bytes!(env!("FRAME_AUTO")))
 }
 fn pc_current(ip: Ipv4Addr) -> io::Result<bool> {
@@ -716,9 +695,13 @@ fn driver_file(dir: &std::path::Path) -> std::path::PathBuf {
 }
 fn auto_name() -> &'static str {
     #[cfg(windows)]
-    { "FrameCurlAuto.exe" }
+    {
+        "FrameCurlAuto.exe"
+    }
     #[cfg(not(windows))]
-    { "FrameCurlAuto" }
+    {
+        "FrameCurlAuto"
+    }
 }
 pub(super) fn pc_driver(remove: bool, tx: &Sender<Event>) -> Result<()> {
     pc_setup_logged(remove, |s| {
@@ -855,8 +838,16 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     let skip_head = installing && before["current"] == true;
     let mut approved = confirm_install(installing, skip_head, before["stream"] == true, tx)?;
     if typed && login.save && action != "uninstall" {
-        credentials::save(&name, USER, &connection.fingerprint, &login.pw).map_err(|_| VAULT)?;
-        step(tx, "凭据已保存到当前账户。")
+        match credentials::save(&name, USER, &connection.fingerprint, &login.pw) {
+            Ok(()) => step(tx, "凭据已保存到当前账户。"),
+            #[cfg(unix)]
+            Err(_) => step(
+                tx,
+                "无法保存登录信息。请检查 secret-tool 和系统密钥环。本次操作将继续。",
+            ),
+            #[cfg(windows)]
+            Err(_) => return Err(VAULT),
+        }
     }
     drop(login);
     if action == "query" {
@@ -924,9 +915,10 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
         a => a,
     };
     if !approved && before["stream"] == true && !matches!(action, "uninstall" | "frame_remove") {
-        approved = confirm(tr(
-            "当前正在串流。继续可能中断手骨同步或重启头显 SteamVR，是否继续？",
-        ));
+        approved = confirm(
+            tx,
+            tr("当前正在串流。继续可能中断手骨同步或重启头显 SteamVR，是否继续？").to_owned(),
+        );
         if !approved {
             return Err("已取消，设备设置未变更。");
         }
@@ -1061,6 +1053,22 @@ pub fn installed_message(live: bool) -> &'static str {
 mod tests {
     use super::*;
     #[test]
+    fn gui_prompt_requires_explicit_consent() {
+        for reply in [Some(true), Some(false), None] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || confirm(&tx, "Check host".into()));
+            let Event::Prompt { text, decision } = rx.recv().unwrap() else {
+                panic!()
+            };
+            assert_eq!(text, "Check host");
+            if let Some(yes) = reply {
+                decision.send(yes).unwrap();
+            }
+            drop(decision);
+            assert_eq!(worker.join().unwrap(), reply == Some(true));
+        }
+    }
+    #[test]
     fn restart_is_opt_in_only_for_a_real_headset_install() {
         let (tx, rx) = std::sync::mpsc::channel();
         assert_eq!(confirm_install(false, false, true, &tx), Ok(false));
@@ -1131,11 +1139,21 @@ mod tests {
         let mut app = serde_json::json!({"app_key":"frame.finger.tuning.autosync"});
         if let Some(o) = app.as_object_mut() {
             #[cfg(windows)]
-            o.insert("binary_path_windows".into(), exe.to_string_lossy().into_owned().into());
+            o.insert(
+                "binary_path_windows".into(),
+                exe.to_string_lossy().into_owned().into(),
+            );
             #[cfg(not(windows))]
-            o.insert("binary_path_linux".into(), exe.to_string_lossy().into_owned().into());
+            o.insert(
+                "binary_path_linux".into(),
+                exe.to_string_lossy().into_owned().into(),
+            );
         }
-        fs::write(root.join("framecurl-auto.vrmanifest"),serde_json::json!({"applications":[app]}).to_string()).unwrap();
+        fs::write(
+            root.join("framecurl-auto.vrmanifest"),
+            serde_json::json!({"applications":[app]}).to_string(),
+        )
+        .unwrap();
         let reg = serde_json::json!({"external_drivers":[driver]});
         assert!(pc_files_current(&root, &reg));
         assert!(!pc_files_current(&root, &serde_json::json!({})));

@@ -94,7 +94,9 @@ fn parse_maps(text: &str) -> Vec<Mapping> {
     for line in text.lines() {
         let mut it = line.split_whitespace();
         let Some(range) = it.next() else { continue };
-        let Some((s, e)) = range.split_once('-') else { continue };
+        let Some((s, e)) = range.split_once('-') else {
+            continue;
+        };
         let (Ok(start), Ok(end)) = (usize::from_str_radix(s, 16), usize::from_str_radix(e, 16))
         else {
             continue;
@@ -105,7 +107,12 @@ fn parse_maps(text: &str) -> Vec<Mapping> {
             let _ = it.next();
         }
         let path = it.collect::<Vec<_>>().join(" ");
-        out.push(Mapping { start, end, perms: perms.to_owned(), path });
+        out.push(Mapping {
+            start,
+            end,
+            perms: perms.to_owned(),
+            path,
+        });
     }
     out
 }
@@ -139,7 +146,10 @@ fn same_file(a: &str, b: &str) -> bool {
 }
 #[cfg(unix)]
 fn main_exe() -> Option<String> {
-    std::fs::read_link("/proc/self/exe").ok()?.to_str().map(str::to_owned)
+    std::fs::read_link("/proc/self/exe")
+        .ok()?
+        .to_str()
+        .map(str::to_owned)
 }
 fn dir() -> PathBuf {
     #[cfg(windows)]
@@ -151,7 +161,8 @@ fn dir() -> PathBuf {
         if let Some(v) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
             PathBuf::from(v).join("FrameCurlLink")
         } else {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share/FrameCurlLink")
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local/share/FrameCurlLink")
         }
     }
 }
@@ -229,7 +240,10 @@ unsafe fn callback_owner(api: &Input005) -> String {
         return String::new();
     }
     if let Some(owner) = main_exe() {
-        if same_file(&std::ffi::CStr::from_ptr(info.dli_fname).to_string_lossy(), &owner) {
+        if same_file(
+            &std::ffi::CStr::from_ptr(info.dli_fname).to_string_lossy(),
+            &owner,
+        ) {
             return String::new();
         }
     }
@@ -459,44 +473,22 @@ unsafe fn connect(api: &Input005, attach: bool) -> bool {
 // single atomic swap, then restored to its original permissions.
 // Failing any check leaves the original function untouched, exactly
 // like the Windows path.
-// Diagnostic: one line per connect attempt in debug.txt under the
-// data dir. Cheap (init/cleanup only); harmless in normal use.
-#[cfg(unix)]
-fn debug_log(msg: &str) {
-    let _ = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir().join("debug.txt"))
-        .and_then(|mut f| {
-            use std::io::Write as _;
-            writeln!(f, "{msg}")
-        });
-}
 #[cfg(unix)]
 unsafe fn connect(api: &Input005, attach: bool) -> bool {
     let field = &api.update_skeleton;
     let slot = ptr::from_ref(field) as P;
     let saved = field.load(Acquire);
     let ours = pose as *const () as usize;
-    debug_log(&format!("connect attach={attach} slot={:#x} saved={saved:#x} ours={ours:#x}", slot as usize));
     let Some(owner) = main_exe() else {
-        debug_log("connect: no /proc/self/exe");
         return false;
     };
-    debug_log(&format!("connect: owner={owner}"));
     let Ok(text) = fs::read_to_string("/proc/self/maps") else {
-        debug_log("connect: cannot read /proc/self/maps");
         return false;
     };
     let maps = parse_maps(&text);
     let Some(slot_map) = find_mapping(&maps, slot as usize) else {
-        debug_log("connect: slot not in any mapping");
         return false;
     };
-    debug_log(&format!(
-        "connect: slot_map {slot_map:#?} same_file={}",
-        same_file(&slot_map.path, &owner)
-    ));
     // On Linux the input vtable sits in a RELRO-finalized r--p page
     // (the Windows build found it in a PAGE_READWRITE allocation).
     // Accept any readable mapping owned by the main executable and
@@ -506,60 +498,63 @@ unsafe fn connect(api: &Input005, attach: bool) -> bool {
         || slot_map.path.is_empty()
         || !same_file(&slot_map.path, &owner)
     {
-        debug_log("connect: slot check failed");
         return false;
     }
     let next = if attach {
         let Some(code_map) = find_mapping(&maps, saved) else {
-            debug_log("connect: saved not in any mapping");
             return false;
         };
-        debug_log(&format!(
-            "connect: code_map {code_map:#?} same_file={}",
-            same_file(&code_map.path, &owner)
-        ));
         if code_map.perms.as_bytes().get(2) != Some(&b'x')
             || code_map.path.is_empty()
             || !same_file(&code_map.path, &owner)
         {
-            debug_log("connect: code check failed");
             return false;
         }
         if PREV
             .set(std::mem::transmute::<usize, Update>(saved))
             .is_err()
         {
-            debug_log("connect: PREV already set");
             return false;
         }
         ours
     } else {
         if saved != ours {
-            debug_log("connect: detach saved != ours");
             return false;
         }
         let Some(&f) = PREV.get() else { return false };
         f as usize
     };
     let page = (slot as usize) & !(PAGE_SIZE - 1);
-    if mprotect(page as *mut std::ffi::c_void, PAGE_SIZE, PROT_READ | PROT_WRITE) != 0 {
-        debug_log(&format!("connect: mprotect write failed errno={}", std::io::Error::last_os_error()));
+    if mprotect(
+        page as *mut std::ffi::c_void,
+        PAGE_SIZE,
+        PROT_READ | PROT_WRITE,
+    ) != 0
+    {
         return false;
     }
     let ok = field.compare_exchange(saved, next, AcqRel, Acquire).is_ok();
-    if !ok {
-        debug_log("connect: compare_exchange failed");
-    }
-    if mprotect(page as *mut std::ffi::c_void, PAGE_SIZE, prot_from_perms(&slot_map.perms)) != 0 {
-        debug_log("connect: mprotect restore failed");
+    if mprotect(
+        page as *mut std::ffi::c_void,
+        PAGE_SIZE,
+        prot_from_perms(&slot_map.perms),
+    ) != 0
+    {
         if ok {
-            let _ = mprotect(page as *mut std::ffi::c_void, PAGE_SIZE, PROT_READ | PROT_WRITE);
+            let _ = mprotect(
+                page as *mut std::ffi::c_void,
+                PAGE_SIZE,
+                PROT_READ | PROT_WRITE,
+            );
             let _ = field.compare_exchange(next, saved, AcqRel, Acquire);
-            let _ = mprotect(page as *mut std::ffi::c_void, PAGE_SIZE, prot_from_perms(&slot_map.perms));
+            let _ = mprotect(
+                page as *mut std::ffi::c_void,
+                PAGE_SIZE,
+                prot_from_perms(&slot_map.perms),
+            );
         }
         return false;
     }
-    debug_log(&format!("connect: done ok={ok}"));
     ok
 }
 unsafe extern "C" fn init(_: P, ctx: P) -> i32 {
@@ -760,9 +755,18 @@ mod tests {
         let maps = parse_maps(SAMPLE);
         assert_eq!(maps.len(), 5);
         assert_eq!(maps[4].path, "[heap]");
-        assert_eq!(find_mapping(&maps, 0x0040a123).map(|m| m.perms.as_str()), Some("rw-p"));
-        assert_eq!(find_mapping(&maps, 0x0040b123).map(|m| m.perms.as_str()), Some("r-xp"));
-        assert_eq!(find_mapping(&maps, 0x7f0000020000).map(|m| m.perms.as_str()), Some("rw-p"));
+        assert_eq!(
+            find_mapping(&maps, 0x0040a123).map(|m| m.perms.as_str()),
+            Some("rw-p")
+        );
+        assert_eq!(
+            find_mapping(&maps, 0x0040b123).map(|m| m.perms.as_str()),
+            Some("r-xp")
+        );
+        assert_eq!(
+            find_mapping(&maps, 0x7f0000020000).map(|m| m.perms.as_str()),
+            Some("rw-p")
+        );
         assert!(find_mapping(&maps, 0xdeadbeef).is_none());
     }
     #[test]

@@ -1,13 +1,12 @@
 //! Only credentials explicitly saved by this app under the current login.
 //!
 //! Windows: Credential Manager (`CredWriteW`/`CredReadW`).
-//! Linux: per-entry JSON files under
-//! `$XDG_DATA_HOME/FrameCurlLink/credentials/` (falling back to
-//! `~/.local/share`), directories 0700 and files 0600. There is no
-//! libsecret dependency in this build, so the file-permission
-//! restriction is the only protection on Linux.
+//! Linux uses Secret Service via secret-tool. Only a non-secret marker is
+//! kept locally so the UI never has to unlock the keyring to draw a button.
 use std::{io, net::Ipv4Addr};
-use zeroize::{Zeroize, Zeroizing};
+#[cfg(windows)]
+use zeroize::Zeroize;
+use zeroize::Zeroizing;
 pub type Secret = Zeroizing<String>;
 
 pub fn target(user: &str, ip: Ipv4Addr) -> String {
@@ -121,101 +120,105 @@ mod win {
 #[cfg(unix)]
 mod unix_impl {
     use super::*;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    use std::path::PathBuf;
-    fn vault_dir() -> io::Result<PathBuf> {
-        let base = if let Some(v) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            PathBuf::from(v)
-        } else {
-            PathBuf::from(std::env::var_os("HOME").ok_or_else(unavailable)?).join(".local/share")
-        };
-        Ok(base.join("FrameCurlLink/credentials"))
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs,
+        io::Write,
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
+
+    fn key(name: &str) -> String {
+        format!("{:x}", Sha256::digest(name.as_bytes()))
     }
-    fn file_for(name: &str) -> io::Result<PathBuf> {
-        // Map any target string to one safe, unique filename by
-        // percent-encoding bytes outside a conservative set. This can
-        // never produce a path separator or escape the vault directory.
-        if name.is_empty() || name.len() > 200 {
-            return Err(unavailable());
-        }
-        let mut file = String::new();
-        for &b in name.as_bytes() {
-            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
-                file.push(b as char);
-            } else {
-                file.push_str(&format!("%{b:02X}"));
-            }
-        }
-        Ok(vault_dir()?.join(format!("{file}.json")))
+    fn marker(name: &str) -> io::Result<PathBuf> {
+        Ok(crate::pc_dir()?.join("logins").join(key(name)))
     }
-    pub fn save(name: &str, user: &str, fingerprint: &str, pw: &str) -> io::Result<()> {
-        if pw.is_empty() || pw.contains('\0') || !fingerprint.starts_with("SHA256:") {
-            return Err(unavailable());
+    fn command(action: &str, name: &str) -> Command {
+        let mut cmd = Command::new("/usr/bin/secret-tool");
+        cmd.arg(action);
+        if action == "store" {
+            cmd.arg("--label=Frame Finger Tuning SSH");
         }
-        let path = file_for(name)?;
-        let dir = path.parent().unwrap();
-        fs_dir_create(dir)?;
-        let v = serde_json::json!({"target": name, "user": user, "fingerprint": fingerprint, "password": pw});
-        let mut data = serde_json::to_vec(&v).map_err(|_| unavailable())?;
-        if data.len() > 2560 {
-            return Err(unavailable());
-        }
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|_| unavailable())?;
-        use std::io::Write;
-        file.write_all(&data).map_err(|_| unavailable())?;
-        file.sync_all().map_err(|_| unavailable())?;
-        drop(file);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|_| unavailable())?;
-        data.zeroize();
-        Ok(())
+        cmd.args(["application", "frame-finger-tuning", "target", &key(name)])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::null());
+        cmd
     }
-    fn fs_dir_create(dir: &std::path::Path) -> io::Result<()> {
-        std::fs::create_dir_all(dir).map_err(|_| unavailable())?;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-        Ok(())
+    fn encode(fp: &str, pw: &str) -> io::Result<Secret> {
+        if !fp.starts_with("SHA256:")
+            || fp.contains(['\n', '\r', '\0'])
+            || pw.is_empty()
+            || pw.contains(['\n', '\r', '\0'])
+            || fp.len() + pw.len() > 2559
+        {
+            return Err(unavailable());
+        }
+        Ok(Zeroizing::new(format!("{fp}\n{pw}")))
     }
-    fn read_file(name: &str) -> io::Result<Option<Entry>> {
-        let path = file_for(name)?;
-        let bytes = match std::fs::read(&path) {
-            Ok(b) if b.len() <= 2560 => b,
-            Ok(_) => return Err(unavailable()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(unavailable()),
-        };
-        let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-        let fp = v["fingerprint"].as_str().ok_or_else(unavailable)?;
-        let pw = v["password"].as_str().ok_or_else(unavailable)?;
-        if !fp.starts_with("SHA256:") || pw.is_empty() {
-            return Err(unavailable());
-        }
-        if v["target"].as_str() != Some(name) {
-            return Err(unavailable());
-        }
-        Ok(Some(Entry {
+    fn decode(data: &[u8]) -> io::Result<Entry> {
+        let text = std::str::from_utf8(data).map_err(|_| unavailable())?;
+        let (fp, pw) = text
+            .strip_suffix('\n')
+            .unwrap_or(text)
+            .split_once('\n')
+            .ok_or_else(unavailable)?;
+        encode(fp, pw)?;
+        Ok(Entry {
             fingerprint: fp.into(),
             password: Zeroizing::new(pw.to_owned()),
-        }))
+        })
+    }
+    pub fn save(name: &str, _user: &str, fp: &str, pw: &str) -> io::Result<()> {
+        let data = encode(fp, pw)?;
+        let path = marker(name)?;
+        fs::create_dir_all(path.parent().ok_or_else(unavailable)?)?;
+        let mut child = command("store", name).stdin(Stdio::piped()).spawn()?;
+        let written = child
+            .stdin
+            .take()
+            .ok_or_else(unavailable)?
+            .write_all(data.as_bytes());
+        if !child.wait()?.success() || written.is_err() {
+            return Err(unavailable());
+        }
+        fs::write(path, b"secret-service\n")
     }
     pub fn exists(name: &str) -> bool {
-        read_file(name).ok().flatten().is_some()
+        marker(name).is_ok_and(|p| p.is_file())
     }
     pub fn load(name: &str) -> io::Result<Option<Entry>> {
-        read_file(name)
+        if !exists(name) {
+            return Ok(None);
+        }
+        let result = command("lookup", name).stdout(Stdio::piped()).output()?;
+        let data = Zeroizing::new(result.stdout);
+        if !result.status.success() {
+            return Err(unavailable());
+        }
+        decode(&data).map(Some)
     }
     pub fn forget(name: &str) -> io::Result<()> {
-        let path = file_for(name)?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(unavailable()),
+        if !exists(name) {
+            return Ok(());
         }
+        if !command("clear", name).status()?.success() {
+            return Err(unavailable());
+        }
+        fs::remove_file(marker(name)?)
+    }
+    #[test]
+    fn keyring_entry_roundtrip() {
+        let data = encode("SHA256:example", " pass-測試 ").unwrap();
+        for line in [data.to_string(), format!("{}\n", data.as_str())] {
+            let v = decode(line.as_bytes()).unwrap();
+            assert_eq!(v.password.as_str(), " pass-測試 ");
+            assert_eq!(v.fingerprint, "SHA256:example");
+        }
+        assert!(decode(b"no-pin").is_err());
+        assert!(encode("SHA256:x", "\n").is_err());
+        assert_ne!(key("a"), key("b"));
     }
 }
 
@@ -256,6 +259,7 @@ pub fn forget(name: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     #[test]
+    #[cfg_attr(unix, ignore = "Requires a disposable desktop keyring")]
     fn store_and_forget() {
         let name = format!(
             "FrameFingerTuning/DisposableTest/{}-{}",

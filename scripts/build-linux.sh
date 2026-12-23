@@ -10,13 +10,16 @@
 # only). The launcher --check then verifies the dummy, not a real
 # release -- never ship a dummy build.
 set -eu
+if [ -n "${1:-${FRAME_BUNDLE:-}}" ]; then
+    FRAME_BUNDLE=$(readlink -f "${1:-$FRAME_BUNDLE}")
+fi
 cd "$(dirname "$0")/.."
 
-pkg=${1:-${FRAME_BUNDLE:-}}
+pkg=${FRAME_BUNDLE:-}
 if [ -z "$pkg" ] && [ -f ../FrameFingerTuning-ARM64.tar.gz ]; then
     pkg=../FrameFingerTuning-ARM64.tar.gz
 fi
-if [ -z "$pkg" ] && [ "$FRAME_DUMMY_BUNDLE" = 1 ]; then
+if [ -z "$pkg" ] && [ "${FRAME_DUMMY_BUNDLE:-0}" = 1 ]; then
     echo "WARNING: generating dummy bundle for compile smoke test only" >&2
     mkdir -p build/dummy
     printf '{"name":"frame-finger-tuning-dummy"}\n' > build/dummy/payload.json
@@ -55,6 +58,15 @@ echo "Built $FRAME_PC_DRIVER"
 cargo build --locked --release --bin FrameCurlAuto
 cargo build --locked --release --bin FrameFingerTuning
 cargo test --locked --release
+if [ "${FFT_TEST_KEYRING:-0}" = 1 ]; then
+    # CI only. Use an isolated session and a disposable login collection.
+    data=$(mktemp -d)
+    mkdir -m 700 "$data/runtime" "$data/data"
+    XDG_RUNTIME_DIR="$data/runtime" XDG_DATA_HOME="$data/data" timeout 90 dbus-run-session -- sh -ec '
+        eval "$(printf test-only | gnome-keyring-daemon --unlock --components=secrets)"
+        cargo test --locked --release --bin FrameFingerTuning -- --ignored --exact credentials::tests::store_and_forget
+    '
+fi
 
 rustc --edition 2021 --test src/curl/lib.rs -o "$dist/curl-tests"
 "$dist/curl-tests"

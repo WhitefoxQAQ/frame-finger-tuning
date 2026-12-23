@@ -98,13 +98,12 @@ mod unix_impl {
     }
     pub fn write_private(path: &PathBuf, data: &[u8]) -> io::Result<()> {
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            fs::create_dir_all(parent)?;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
         }
         let mut file = fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(path)?;
         use std::io::Write;
@@ -142,7 +141,10 @@ pub fn dir() -> io::Result<PathBuf> {
 }
 
 pub fn load() -> io::Result<serde_json::Value> {
-    Ok(serde_json::from_slice(&transform(&fs::read(dir()?.join("peer.bin"))?, false)?)?)
+    Ok(serde_json::from_slice(&transform(
+        &fs::read(dir()?.join("peer.bin"))?,
+        false,
+    )?)?)
 }
 
 pub fn valid_id(s: &str) -> bool {
@@ -166,9 +168,13 @@ pub fn save(v: &serde_json::Value) -> io::Result<()> {
     }
     #[cfg(unix)]
     {
-        let tmp = p.join("peer.new");
+        let tmp = p.join(format!("peer-{}.new", std::process::id()));
         unix_impl::write_private(&tmp, &data)?;
-        fs::rename(tmp, p.join("peer.bin"))
+        let result = fs::rename(&tmp, p.join("peer.bin"));
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
     }
 }
 
@@ -193,7 +199,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         super::unix_impl::write_private(&dir.join("peer.bin"), plain).unwrap();
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(dir.join("peer.bin")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(dir.join("peer.bin"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
