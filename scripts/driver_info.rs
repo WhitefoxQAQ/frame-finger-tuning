@@ -16,7 +16,14 @@ fn safe(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 fn local_path(s: &str) -> bool {
-    s.as_bytes().get(1) == Some(&b':') && Path::new(s).is_absolute()
+    #[cfg(windows)]
+    {
+        s.as_bytes().get(1) == Some(&b':') && Path::new(s).is_absolute()
+    }
+    #[cfg(not(windows))]
+    {
+        Path::new(s).is_absolute()
+    }
 }
 // Match user-reported names only as leads. A numeric prefix is a valid
 // SteamVR driver name. A directory alone never establishes ownership.
@@ -48,8 +55,7 @@ fn current_owner(raw: &str, pid: u32, recent: bool) -> Option<&str> {
         .filter(|s| safe(s))
 }
 fn pc_inventory() -> io::Result<Value> {
-    let config: Value =
-        serde_json::from_slice(&fs::read(local()?.join("openvr/openvrpaths.vrpath"))?)?;
+    let config: Value = serde_json::from_slice(&fs::read(openvr_paths()?)?)?;
     let mut leads = BTreeSet::new();
     if let Some(rt) = config["runtime"][0].as_str().filter(|s| local_path(s)) {
         if let Ok(entries) = fs::read_dir(Path::new(rt).join("drivers")) {
