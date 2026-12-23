@@ -1,7 +1,7 @@
 //! Only credentials explicitly saved by this app under the current login.
 //!
 //! Windows: Credential Manager (`CredWriteW`/`CredReadW`).
-//! Linux uses Secret Service via secret-tool. Only a non-secret marker is
+//! Linux uses Secret Service via secret-tool. Only the public SSH fingerprint is
 //! kept locally so the UI never has to unlock the keyring to draw a button.
 use std::{io, net::Ipv4Addr};
 #[cfg(windows)]
@@ -183,7 +183,19 @@ mod unix_impl {
         if !child.wait()?.success() || written.is_err() {
             return Err(unavailable());
         }
-        fs::write(path, b"secret-service\n")
+        fs::write(path, fp)
+    }
+    // A manually entered password can use the saved public fingerprint even
+    // if the keyring is locked. Never discard the pin on a lookup failure.
+    pub fn pin(name: &str) -> io::Result<Option<String>> {
+        if !exists(name) {
+            return Ok(None);
+        }
+        let fp = fs::read_to_string(marker(name)?)?;
+        if !fp.starts_with("SHA256:") || fp.len() > 128 {
+            return Err(unavailable());
+        }
+        Ok(Some(fp))
     }
     pub fn exists(name: &str) -> bool {
         marker(name).is_ok_and(|p| p.is_file())
@@ -197,7 +209,11 @@ mod unix_impl {
         if !result.status.success() {
             return Err(unavailable());
         }
-        decode(&data).map(Some)
+        let entry = decode(&data)?;
+        if pin(name)?.as_deref() != Some(entry.fingerprint.as_str()) {
+            return Err(unavailable());
+        }
+        Ok(Some(entry))
     }
     pub fn forget(name: &str) -> io::Result<()> {
         if !exists(name) {
@@ -238,6 +254,8 @@ pub fn load(name: &str) -> io::Result<Option<Entry>> {
 pub fn forget(name: &str) -> io::Result<()> {
     win::forget(name)
 }
+#[cfg(unix)]
+pub use unix_impl::pin;
 #[cfg(unix)]
 pub fn save(name: &str, user: &str, fingerprint: &str, pw: &str) -> io::Result<()> {
     unix_impl::save(name, user, fingerprint, pw)

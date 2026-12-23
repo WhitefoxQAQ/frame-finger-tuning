@@ -2,6 +2,10 @@
 
 This branch builds on [SpeedyGwen’s Linux port in PR #15](https://github.com/WhitefoxQAQ/frame-finger-tuning/pull/15). The desktop app, sync receiver and SteamVR driver run on a Linux x86-64 PC. Windows and Linux embed the same Steam Frame ARM64 archive from each build.
 
+## Desktop requirements
+
+For X11, install the XKB X11 runtime as well as OpenGL. On Ubuntu, use `sudo apt install libxkbcommon-x11-0 libgl1 libegl1 fonts-noto-cjk`. On Arch, install `libxkbcommon-x11`, `libglvnd` and `noto-fonts-cjk`. The CJK fonts provide Chinese and Japanese labels. English is the Linux default on first launch unless a Chinese or Japanese locale is selected.
+
 ## Try the test build
 
 1. Start SteamVR once on the PC to create its configuration. Close it before installing if possible. The test build targets native Steam and SteamVR on a glibc desktop with X11 or Wayland. Flatpak and other sandboxed installations have not been verified.

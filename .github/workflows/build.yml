@@ -139,7 +139,7 @@ jobs:
       - name: Install Linux build and desktop test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dri libgl1 libegl1 libx11-dev libxrandr-dev libxi-dev libxcursor-dev xvfb xauth dbus-x11 gnome-keyring libsecret-tools
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 libxcb-xkb1 libglx-mesa0 libwayland-dev fonts-noto-cjk libgl1-mesa-dri libgl1 libegl1 libx11-dev libxrandr-dev libxi-dev libxcursor-dev xvfb xauth dbus-x11 gnome-keyring libsecret-tools
           rustup toolchain install 1.100.0 --profile minimal
       - name: Build and test with the same headset archive as Windows
         run: |
@@ -153,8 +153,10 @@ jobs:
           export XDG_DATA_HOME="$RUNNER_TEMP/fft-data" XDG_RUNTIME_DIR="$RUNNER_TEMP/fft-run"
           mkdir -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
           export LIBGL_ALWAYS_SOFTWARE=1
-          timeout 45 xvfb-run -a build/linux/target/release/FrameFingerTuning --preview build/trust.ppm 0 en trust
-          test -s build/trust.ppm
+          for lang in en zh ja; do
+            timeout 45 xvfb-run -a build/linux/target/release/FrameFingerTuning --preview "build/trust-$lang.ppm" 0 "$lang" trust
+            test -s "build/trust-$lang.ppm"
+          done
       - name: Package Linux executable with Unix permissions
         run: |
           set -euo pipefail

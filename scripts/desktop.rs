@@ -402,14 +402,17 @@ fn style(ctx: &e::Context) {
     #[cfg(not(windows))]
     let font_paths: Vec<PathBuf> = {
         let dirs = [
-            "/usr/share/fonts/truetype/noto",
             "/usr/share/fonts/opentype/noto",
+            "/usr/share/fonts/noto-cjk",
+            "/usr/share/fonts/noto",
+            "/usr/share/fonts/truetype/noto",
             "/usr/share/fonts",
             "/usr/local/share/fonts",
         ];
         let names = if language::code() == "ja" {
             vec![
                 "NotoSansCJKjp-Regular.otf",
+                "NotoSansCJK-Regular.ttc",
                 "NotoSansCJK-Regular.otf",
                 "NotoSansJP-Regular.otf",
                 "NotoSans-Regular.ttf",
@@ -417,6 +420,7 @@ fn style(ctx: &e::Context) {
         } else {
             vec![
                 "NotoSansCJKsc-Regular.otf",
+                "NotoSansCJK-Regular.ttc",
                 "NotoSansCJK-Regular.otf",
                 "NotoSans-Regular.ttf",
                 "DejaVuSans.ttf",
@@ -1610,6 +1614,8 @@ impl eframe::App for Desk {
                 .then_some(false);
             let id = e::Id::new("headset-consent");
             e::Modal::new(id)
+                .area(e::Modal::default_area(id).fade_in(false))
+                .backdrop_color(C::from_black_alpha(165))
                 .frame(
                     e::Frame::new()
                         .fill(PANEL)
@@ -1820,7 +1826,13 @@ pub fn open(args: &[String]) -> io::Result<()> {
         .with_inner_size([848., if language::code() == "ja" { 935. } else { 889. }])
         .with_min_inner_size([760., 610.]);
     if preview.is_some() {
-        viewport = viewport.with_position([-2400., -1500.]).with_active(false);
+        viewport = viewport
+            .with_position(if cfg!(windows) {
+                [-2400., -1500.]
+            } else {
+                [0., 0.]
+            })
+            .with_active(false);
     }
     let options = eframe::NativeOptions {
         viewport,

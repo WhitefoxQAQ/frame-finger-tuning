@@ -806,12 +806,25 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     }
     let ip = login.ip;
     let name = credentials::target(USER, ip);
-    let saved = credentials::load(&name).map_err(|_| VAULT)?;
-    let pin = saved.as_ref().map(|v| v.fingerprint.clone());
     let typed = !login.pw.is_empty();
-    if !typed && login.use_saved {
-        login.pw = saved.ok_or("请输入头显 SSH 密码。")?.password;
-    }
+    let pin = if !typed && login.use_saved {
+        let saved = credentials::load(&name)
+            .map_err(|_| VAULT)?
+            .ok_or("请输入头显 SSH 密码。")?;
+        login.pw = saved.password;
+        Some(saved.fingerprint)
+    } else {
+        #[cfg(windows)]
+        {
+            credentials::load(&name)
+                .map_err(|_| VAULT)?
+                .map(|v| v.fingerprint)
+        }
+        #[cfg(unix)]
+        {
+            credentials::pin(&name).map_err(|_| VAULT)?
+        }
+    };
     step(tx, "正在连接头显并校验指纹…");
     let connection = Connection::login(ip, pin, &login.pw, tx).await?;
     let installing = matches!(action, "install" | "frame_install");

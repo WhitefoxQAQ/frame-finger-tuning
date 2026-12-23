@@ -14,7 +14,27 @@ pub fn init(value: &str) {
         Relaxed,
     );
 }
+#[cfg(unix)]
+fn locale_language(locale: &str) -> &'static str {
+    match locale.split(['_', '-', '.']).next() {
+        Some("zh") => "zh",
+        Some("ja") => "ja",
+        _ => "en",
+    }
+}
+#[cfg(unix)]
+#[test]
+fn linux_locales() {
+    assert_eq!(locale_language("ja_JP.UTF-8"),"ja");
+    assert_eq!(locale_language("zh-CN"),"zh");
+    assert_eq!(locale_language("C.UTF-8"),"en");
+}
 pub fn read() {
+    #[cfg(unix)]
+    {
+        let locale=["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty())).unwrap_or_default();
+        init(locale_language(&locale));
+    }
     if let Ok(p) = super::pc_dir() {
         if let Ok(v) = std::fs::read_to_string(p.join("language.txt")) {
             init(&v);
