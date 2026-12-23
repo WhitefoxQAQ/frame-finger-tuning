@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文** · [日本語](README.jp.md)
 
-[下载 Windows x64 单文件版 v1.1.0](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [验证构建来源](#验证-github-actions-构建来源)
+[下载 Windows x64 单文件版 v1.1.1](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.1/FrameFingerTuning-1.1.1.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [验证构建来源](#验证-github-actions-构建来源)
 
 [![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)
 
@@ -10,9 +10,17 @@
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。本版基于 [SgZincanya/frame-finger-tuning 的 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) 继续开发。社区独立维护，与 Valve 无隶属关系。Windows 程序未签名。
 
-## 1.1.0 更新
+## 1.1.1 更新
 
-运行 **FrameFingerTuning-1.1.0.exe** 升级两端。需要更新头显时，程序会先询问是否安装并重启头显 SteamVR，取消即可停止。若安装时 PC SteamVR 正在运行，请在完成后重启一次。
+修复了部分用户在「精细调节」中读数不动、拇指无法校准的问题（[#14](https://github.com/WhitefoxQAQ/frame-finger-tuning/issues/14)）。头显现在会优先选择已连接且电容通道匹配的手柄。
+
+点击「查询版本」可分别查看电脑和头显的 SteamVR 版本。安装失败时，请在头显上检查更新，重启头显后重试。「执行日志」会显示头显 SteamOS 版本、左右手设备选择和手骨输入及提交计数。
+
+使用首个 1.1.1 预发布版的用户请重新下载同名安装包。升级保留现有校准。
+
+运行 **FrameFingerTuning-1.1.1.exe** 升级两端。需要更新头显时，程序会先询问是否安装并重启头显 SteamVR，取消即可停止。若安装时 PC SteamVR 正在运行，请在完成后重启一次。
+
+## 手指追踪与同步
 
 **手指开合**　滑块右侧的范围按钮依次切换「全指」「四指」「仅食指」。全指包含拇指，四指让拇指独立。最右侧的「食指死区」可以单独开启。肩键和扳机决定方向，握得越紧，开合幅度越小。半握时保留约 91%，握紧时约 13%。设置按手柄的映射状态生效。
 
@@ -116,8 +124,8 @@ OpenVR 返回 InvalidHandle 时，安装程序会尝试从头显自带的 SteamV
 在解压目录运行以下命令，将 EXE 的 SHA-256 与构建摘要及压缩包内的校验文件比对。第二条命令需安装并登录 [GitHub CLI](https://cli.github.com/)。请核对验证结果中的源码提交与构建页面一致。其他版本请替换文件名。
 
 ```powershell
-Get-FileHash .\FrameFingerTuning-1.1.0.exe -Algorithm SHA256
-gh attestation verify .\FrameFingerTuning-1.1.0.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+Get-FileHash .\FrameFingerTuning-1.1.1.exe -Algorithm SHA256
+gh attestation verify .\FrameFingerTuning-1.1.1.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
 **build-provenance** 包含 EXE 和 ARM64 压缩包的签名证明，可与文件一起保存，便于日后验证。

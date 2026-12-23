@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh.md) · [日本語](README.jp.md)
 
-[Download v1.1.0 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [Verify a build](#verify-a-github-actions-build)
+[Download v1.1.1 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.1/FrameFingerTuning-1.1.1.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [Verify a build](#verify-a-github-actions-build)
 
 [![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)
 
@@ -10,9 +10,17 @@ Frame Finger Tuning turns capacitive input from the standard Steam Frame control
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction). This edition builds on [SgZincanya/frame-finger-tuning at 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d). Independent community software, unaffiliated with Valve. The Windows executable is unsigned.
 
-## What changed in 1.1.0
+## What changed in 1.1.1
 
-Run **FrameFingerTuning-1.1.0.exe** to update both devices. The app asks before installing and restarting SteamVR on the headset. Cancel to leave the installation unchanged. If SteamVR was running on the PC during a driver update, restart it once.
+Fixed [#14](https://github.com/WhitefoxQAQ/frame-finger-tuning/issues/14). A disconnected controller could leave the meters frozen in **Fine tuning** and prevent thumb calibration. The headset now prefers connected controllers with matching sensor inputs.
+
+**Check version** shows PC and headset SteamVR separately. If installation stalls, check for updates on the headset, restart it and try again. The **Activity log** includes the headset’s SteamOS version, controller selection and per-hand input and submission counts.
+
+Using 1.1.1 pre-release 1? Download the installer again from this page. It has the same filename. Upgrades keep your calibration.
+
+Run **FrameFingerTuning-1.1.1.exe** to update both devices. The app asks before installing and restarting SteamVR on the headset. Cancel to leave the installation unchanged. If SteamVR was running on the PC during a driver update, restart it once.
+
+## Finger tracking and sync
 
 **Finger spread** has a separate scope button. Cycle through **All fingers**, **Four fingers** (thumb excluded) and **Index only**. The deadzone button is independent. The bumper and trigger set the direction. The average curl of the four fingers limits the range to about 91% at half grip and 13% at full grip.
 
@@ -114,8 +122,8 @@ Open a successful [Public build](https://github.com/WhitefoxQAQ/frame-finger-tun
 Compare the EXE hash with the run summary and the included SHA-256 file. With [GitHub CLI](https://cli.github.com/) installed and signed in, run these commands in the extracted folder. Adjust the filename for other versions. Check the reported source commit against the run.
 
 ```powershell
-Get-FileHash .\FrameFingerTuning-1.1.0.exe -Algorithm SHA256
-gh attestation verify .\FrameFingerTuning-1.1.0.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+Get-FileHash .\FrameFingerTuning-1.1.1.exe -Algorithm SHA256
+gh attestation verify .\FrameFingerTuning-1.1.1.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
 The **build-provenance** artifact contains the signed verification bundle for both the EXE and the ARM64 archive. You can keep it with the files for later verification.

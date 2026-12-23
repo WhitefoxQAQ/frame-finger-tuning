@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh.md) · **日本語**
 
-[Windows x64 版 v1.1.0 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [ビルドの検証](#github-actions-ビルドの検証)
+[Windows x64 版 v1.1.1 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.1/FrameFingerTuning-1.1.1.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [ビルドの検証](#github-actions-ビルドの検証)
 
 [![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)
 
@@ -10,9 +10,17 @@ Steam Frame 純正コントローラーの静電容量センサーを使い、�
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。[SgZincanya/frame-finger-tuning の 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) をベースに開発した、Valve とは独立したコミュニティプロジェクトです。Windows 実行ファイルは未署名です。
 
-## 1.1.0 の変更点
+## 1.1.1 の変更点
 
-**FrameFingerTuning-1.1.0.exe** で両側を更新します。ヘッドセットの更新前に SteamVR の再起動を確認します。キャンセルすると導入は行いません。PC 側で SteamVR を起動中にドライバーを更新した場合は、一度再起動してください。
+「微調整」でメーターが動かず、親指を調整できないことがある問題を修正しました（[#14](https://github.com/WhitefoxQAQ/frame-finger-tuning/issues/14)）。接続中でセンサーの割り当てが一致するコントローラーを優先します。
+
+「版を確認」で PC とヘッドセットの SteamVR バージョンを個別に確認できます。導入に失敗した場合はヘッドセット側の更新を確認し、再起動後にお試しください。実行ログには SteamOS のバージョン、左右のデバイス選択、手の骨格データの入力数と送信数が記録されます。
+
+最初の 1.1.1 プレリリース版を使っている場合は、同名のインストーラーを再ダウンロードしてください。調整値は保持されます。
+
+**FrameFingerTuning-1.1.1.exe** で両側を更新します。ヘッドセットの更新前に SteamVR の再起動を確認します。キャンセルすると導入は行いません。PC 側で SteamVR を起動中にドライバーを更新した場合は、一度再起動してください。
+
+## 指のトラッキングと同期
 
 **指の開き**　スライダーの右のボタンで「全指」「親指以外」「人差し指のみ」を切り替えます。不感帯は別のボタンで設定できます。肩ボタンとトリガーで方向を決め、握るほど開きを抑えます。半分握ると約 91%、握り切ると約 13% の開き幅になります。
 
@@ -114,8 +122,8 @@ GitHub にログインし、`main` で成功した[公開ビルド](https://gith
 展開先で次のコマンドを実行し、EXE の SHA-256 を実行結果の概要と同梱のファイルで照合します。2 行目にはログイン済みの [GitHub CLI](https://cli.github.com/) が必要です。表示されたコミットがビルドのものと一致することを確認してください。別のバージョンではファイル名を変更してください。
 
 ```powershell
-Get-FileHash .\FrameFingerTuning-1.1.0.exe -Algorithm SHA256
-gh attestation verify .\FrameFingerTuning-1.1.0.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+Get-FileHash .\FrameFingerTuning-1.1.1.exe -Algorithm SHA256
+gh attestation verify .\FrameFingerTuning-1.1.1.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
 **build-provenance** には EXE と ARM64 アーカイブの署名付き証明が含まれています。後で検証できるよう、ファイルと一緒に保存できます。
