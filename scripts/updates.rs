@@ -23,8 +23,13 @@ fn release(data: &[u8], local: &str) -> Result<Option<String>, ()> {
         return Err(());
     }
     let tag = v["tag_name"].as_str().ok_or(())?;
-    Ok((version(tag).ok_or(())? > version(local).ok_or(())?)
-        .then(|| tag.trim_start_matches('v').to_string()))
+    let current = local.split_once("-pre-").map_or(local, |(base, _)| base);
+    let published = version(tag).ok_or(())?;
+    let installed = version(current).ok_or(())?;
+    Ok(
+        (published > installed || (published == installed && current != local))
+            .then(|| tag.trim_start_matches('v').to_string()),
+    )
 }
 fn query() -> Result<Option<String>, ()> {
     let system = PathBuf::from(env::var_os("SystemRoot").ok_or(())?);
@@ -88,6 +93,12 @@ mod tests {
             assert!(version(s).is_none());
         }
         assert!(release(b"{}", "1.0.0").is_err());
+        let same = br#"{"tag_name":"v1.1.1","draft":false,"prerelease":false}"#;
+        assert_eq!(
+            release(same, "1.1.1-pre-2").unwrap().as_deref(),
+            Some("1.1.1")
+        );
+        assert_eq!(release(same, "1.1.2-pre-2").unwrap(), None);
     }
     #[test]
     #[ignore = "Requires access to the public GitHub Releases API"]

@@ -105,6 +105,23 @@ class Lifecycle(unittest.TestCase):
                 rid=hashlib.sha256(tar.extractfile('payload.json').read()).hexdigest()
             body=json.dumps(dict(release=rid)).encode()
         with patch.object(sys,'stdin',types.SimpleNamespace(buffer=io.BytesIO(body))):return m.manage(op,approved,h)
+    def test_headset_runtime_is_not_a_requirement(self):
+        self.assertEqual(m.headset_runtime()['steamvr'],'unknown')
+        self.registry.write_text(json.dumps({'log':[str(self.home)],'external_drivers':None}))
+        log=self.home/'vrserver.txt'
+        for text,want in [('vrserver 2.19.7 startup','2.19.7'),('vrserver 2.18.2\n','2.18.2'),
+                          ('vrserver 1.2.3.private','unknown'),('vrserver 10.1.2.3','unknown')]:
+            log.write_text(text)
+            self.assertEqual(m.headset_runtime()['steamvr'],want)
+        self.assertEqual(self.run_action('install')['version'],m.VERSION)
+
+    def test_dashboard_error_is_distinct_from_other_install_errors(self):
+        def failed(log):return m.dashboard_failed(subprocess.CompletedProcess([],1,stderr=log))
+        self.assertTrue(failed(b'FFT1 dashboard-register 3 31 failed\n'))
+        self.assertFalse(failed(b'FFT1 dashboard-register 0 31 ok\nFFT1 desktop 1 32 failed'))
+        self.assertFalse(failed(b'FFT1 dashboard-unregister 3 31 failed'))
+        self.assertFalse(failed(None))
+
     def test_lifecycle(self):
         self.assertEqual(self.run_action('query')['version'],'none');self.active=False
         self.assertEqual(self.run_action('install')['version'],m.VERSION);self.assertTrue(self.active)

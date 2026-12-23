@@ -2,7 +2,7 @@ name: Public build
 
 on:
   push:
-    branches: [main]
+    branches: [main, fix/1.1.1-pre-2]
     tags: ['v*']
   pull_request:
     branches: [main]
@@ -104,8 +104,8 @@ jobs:
         run: |
           $app = Get-Item build/windows/FrameFingerTuning.exe
           $version = $app.VersionInfo.ProductVersion
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid product version' }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v\d+\.\d+\.\d+$' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag/version mismatch' }
+          if ($version -notmatch '^\d+\.\d+\.\d+(-pre-\d+)?$') { throw 'Invalid product version' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v\d+\.\d+\.\d+(-pre-\d+)?$' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag/version mismatch' }
           $name = "FrameFingerTuning-$version"
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item $app.FullName "dist/$name.exe"
@@ -123,7 +123,7 @@ jobs:
   provenance:
     name: Attest and verify build provenance
     needs: windows
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/1.1.1-pre-2' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

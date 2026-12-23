@@ -10,11 +10,15 @@ int main(int argc,char** argv){
     vr::EVRInitError error=vr::VRInitError_None;
     vr::VR_Init(&error,vr::VRApplication_Background);
     if(error!=vr::VRInitError_None){
+        std::cerr<<"FFT1 dash-init "<<int(error)<<" 0 openvr\n";
         std::cerr<<vr::VR_GetVRInitErrorAsEnglishDescription(error)<<'\n';return 3;
     }
     auto apps=vr::VRApplications();
     auto result=vr::VRApplicationError_None;
-    if(!apps){vr::VR_Shutdown();return 3;}
+    if(!apps){
+        std::cerr<<"FFT1 dash-apps 3 0 openvr\n";
+        vr::VR_Shutdown();return 3;
+    }
     if(action=="register")result=apps->AddApplicationManifest(argv[2],false);
     if(action=="enable"){
         if(!apps->IsApplicationInstalled(key))result=apps->AddApplicationManifest(argv[2],false);
@@ -28,7 +32,10 @@ int main(int argc,char** argv){
     const bool installed=apps->IsApplicationInstalled(key);
     std::cout<<"Frame Finger Correction: "<<(installed?"registered":"not registered")<<", result="<<int(result)<<'\n';
     vr::VR_Shutdown();
-    if(result!=vr::VRApplicationError_None)return 4;
+    if(result!=vr::VRApplicationError_None){
+        std::cerr<<"FFT1 dash-manifest "<<int(result)<<" 0 openvr\n";
+        return 4;
+    }
     if(action=="unregister")return installed?4:0;
     return installed?0:5;
 }

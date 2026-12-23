@@ -2,7 +2,7 @@
 import math, struct, shutil, fcntl, hashlib, io, json, os, platform, re, signal, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
-VERSION = '1.1.1'
+VERSION = '1.1.1-pre-2'
 LEGACY = {
     'ab501a32819b6f5057511cea389fb8a8294b2ee17e1936b2f2380530baccfec6':'0.4.1',
     '433e1685fc2fa8a99d9cf02c73cf3a7ab084933ebbd8c86a5832ef3b1a624ad3':'0.5.0',
@@ -53,7 +53,7 @@ def execute(step,args,timeout,**options):
     except OSError as err:
         trace(step,err.errno or 1,0,'os')
         raise
-    if step in ('install','uninstall','reference'):child_diagnostics(result.stderr)
+    if step in ('install','uninstall','reference') or step.startswith('dashboard-'):child_diagnostics(result.stderr)
     normal=result.returncode==0 or (step in ('stream','active','enabled') and result.returncode in (1,3))
     trace(step,result.returncode,int((time.monotonic()-start)*1000),'ok' if normal else reason_for(result.stderr))
     return result
@@ -101,7 +101,7 @@ def check_release():
     require(hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest()==rid)
     require(all(Path(n).name==n and not (folder/n).is_symlink() and (folder/n).is_file() and digest(folder/n)==h for n,h in files.items()),'incomplete')
     require(LIB.is_file() and digest(LIB)==files['driver_frame_finger_standalone.so'] and registrations()==1 and (ROOT/'dashboard.vrmanifest').is_file(),'incomplete')
-    version=re.search(r"^FRAME_FINGER_VERSION = '([0-9]+\.[0-9]+\.[0-9]+)'$",(folder/'launch-frame-release.py').read_text(),re.M)
+    version=re.search(r"^FRAME_FINGER_VERSION = '([0-9]+\.[0-9]+\.[0-9]+(?:-pre-[0-9]{1,3})?)'$",(folder/'launch-frame-release.py').read_text(),re.M)
     return folder,version[1] if version else LEGACY.get(rid,'unknown')
 
 def panels():
@@ -294,6 +294,29 @@ def driver_diagnostics():
                     if kind in ('button','scalar','skeleton') and safe(name):owners[kind]=name
     except (ValueError,OSError):pass
     return dict(registered=sorted(registered)[:24],loaded=sorted(loaded)[:24],owners=owners,hints=sorted(hints))
+
+def headset_runtime():
+    # SteamVR's version.txt is a build number. Use the header from the
+    # headset's own server log, even when PC SteamVR has never started.
+    result={'steamvr':'unknown','steamos':'unknown'}
+    try:
+        paths=json.loads((HOME/'.config/openvr/openvrpaths.vrpath').read_text())
+        folder=Path(paths['log'][0])
+        if folder.is_absolute():
+            with (folder/'vrserver.txt').open('rb') as log:
+                match=re.search(rb'\bvrserver ([0-9]{1,3}(?:\.[0-9]{1,3}){2})(?=\s|$)',log.read(4096))
+                if match:result['steamvr']=match[1].decode('ascii')
+    except (OSError,ValueError,TypeError,IndexError,KeyError):pass
+    try:
+        match=re.search(r'^VERSION_ID="?([0-9]{1,3}(?:\.[0-9]{1,3}){2})"?$',Path('/etc/os-release').read_text(),re.M)
+        if match:result['steamos']=match[1]
+    except (OSError,ValueError):pass
+    return result
+
+def dashboard_failed(result):
+    # stage-frame-release.py forwards only the named helper's exit code.
+    return any(re.fullmatch(rb'FFT1 dashboard-register (?:[1-9][0-9]{0,3}|-[0-9]{1,4}) [0-9]{1,6} [a-z]{1,16}',line)
+               for line in (result.stderr or b'').splitlines()[:100])
 
 def input_details():
     # Diagnostic only. Never infer a controller collision from silent sensors.
@@ -648,6 +671,7 @@ def clean_install(tmp,permit,remove=False,verify=False):
                 trace('keep-settings' if keep else 'reset-settings')
                 trace('settings')
                 result=call('sh',str(tmp/'install.sh'),'--dashboard','--driver',timeout=100)
+                if result.returncode and dashboard_failed(result):raise Problem('dashboard')
                 require(result.returncode==0,'install')
                 selected,version=check_release()
                 require(selected and selected.name==rid,'install')
@@ -782,6 +806,9 @@ def main():
     except Exception as err:
         trace('manager',getattr(err,'errno',None) or 1,0,'os' if isinstance(err,OSError) else 'invalid')
         reply={'error':'invalid'}
+    if action in ('query','inspect','install','enable'):
+        try:reply['runtime']=headset_runtime()
+        except Exception:pass
     if action in ('query','inspect','install'):
         try:reply['drivers']=driver_diagnostics()
         except Exception:pass

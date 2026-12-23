@@ -693,6 +693,8 @@ struct Desk {
     save: bool,
     stored: bool,
     headset_version: Option<String>,
+    pc_runtime: String,
+    frame_runtime: Option<(String, String)>,
     disabled: bool,
     log: VecDeque<String>,
     opened: Instant,
@@ -771,6 +773,7 @@ impl Desk {
                 Ok(Event::Detail(s)) => self.record(&s),
                 Ok(Event::Owner(s)) => self.owner_notice(s),
                 Ok(Event::Candidate(s)) => self.candidate_notice(s),
+                Ok(Event::Runtime(v, os)) => self.set_runtime(v, os),
                 Ok(Event::Version(v, disabled)) => self.set_version(v, disabled),
                 Ok(Event::Done(Ok(s))) => {
                     self.record(s);
@@ -806,9 +809,26 @@ impl Desk {
             self.owners.push(s);
         }
     }
+    fn set_runtime(&mut self, v: String, os: String) {
+        let next = (v, os);
+        if self.frame_runtime.as_ref() != Some(&next) {
+            self.record(&format!("Frame · SteamVR {} · SteamOS {}", next.0, next.1));
+        }
+        self.frame_runtime = Some(next);
+    }
+    fn versions(&self) -> String {
+        let (frame, os) = self
+            .frame_runtime
+            .as_ref()
+            .map_or(("—", "—"), |(vr, os)| (vr.as_str(), os.as_str()));
+        format!(
+            "PC SteamVR {}  |  Frame SteamVR {frame}  |  SteamOS {os}",
+            self.pc_runtime
+        )
+    }
     fn set_version(&mut self, v: String, disabled: bool) {
         self.disabled = disabled;
-        self.record(&format!("Frame   {}", v));
+        self.record(&format!("Frame · Finger Tuning {v}"));
         self.headset_version = Some(v);
     }
     fn discover(&mut self) {
@@ -878,6 +898,7 @@ impl Desk {
         self.candidates.clear();
         self.password = credentials::Secret::default();
         self.headset_version = None;
+        self.frame_runtime = None;
         self.disabled = false;
         self.stored = self.preview.is_none()
             && ip.is_some_and(|v| credentials::exists(&credentials::target(headset::USER, v)));
@@ -886,6 +907,10 @@ impl Desk {
     fn start(&mut self, action: &'static str) {
         if self.busy.is_some() || self.preview.is_some() {
             return;
+        }
+        self.pc_runtime = logged_steamvr_version();
+        if matches!(action, "query" | "install" | "frame_install" | "enable") {
+            self.frame_runtime = None;
         }
         if matches!(action, "query" | "install" | "frame_install" | "pc_install") {
             self.owners.clear();
@@ -1007,6 +1032,7 @@ impl Desk {
                     self.record(t);
                     self.note(t, AMBER);
                 }
+                Event::Runtime(v, os) => self.set_runtime(v, os),
                 Event::Version(v, disabled) => self.set_version(v, disabled),
                 Event::Done(result) => {
                     self.busy = None;
@@ -1277,6 +1303,29 @@ impl Desk {
                             }
                         });
                     });
+                    let runtime = if pc {
+                        self.pc_runtime.as_str()
+                    } else {
+                        self.frame_runtime.as_ref().map_or("—", |(v, _)| v.as_str())
+                    };
+                    let runtime = if runtime == "unknown" {
+                        tr("未知")
+                    } else {
+                        runtime
+                    };
+                    label(
+                        ui,
+                        &format!(
+                            "{}  {runtime}",
+                            tr(if pc {
+                                "电脑 SteamVR"
+                            } else {
+                                "头显 SteamVR"
+                            })
+                        ),
+                        14.,
+                        MUTED,
+                    );
                     ui.horizontal(|ui| {
                         let width = ui.available_width() - GAP;
                         if button(
@@ -1347,8 +1396,8 @@ impl Desk {
                     let mut lines = vec![
                         format!("Frame Finger Tuning {}", env!("CARGO_PKG_VERSION")),
                         format!(
-                            "SteamVR {} | driver={} paired={} sync={} received={} submitted={} relay_hz={}",
-                            logged_steamvr_version(),
+                            "{} | driver={} paired={} sync={} received={} submitted={} relay_hz={}",
+                            self.versions(),
                             self.monitor.driver,
                             self.monitor.paired,
                             self.monitor.enabled,
@@ -1357,21 +1406,36 @@ impl Desk {
                             self.monitor.hz.unwrap_or(0.)
                         ),
                     ];
-                    lines.push(format!("Relay direct={:?} missed={} mode={}",self.monitor.direct,self.monitor.missed,self.monitor.mode));
-                    lines.push(format!("SteamVR submissions L={} R={}",hz_text(self.monitor.hand_hz[0]),hz_text(self.monitor.hand_hz[1])));
+                    lines.push(format!(
+                        "Relay direct={:?} missed={} mode={}",
+                        self.monitor.direct, self.monitor.missed, self.monitor.mode
+                    ));
+                    lines.push(format!(
+                        "SteamVR submissions L={} R={}",
+                        hz_text(self.monitor.hand_hz[0]),
+                        hz_text(self.monitor.hand_hz[1])
+                    ));
                     let [held, expired, gap] = self.monitor.gaps;
-                    lines.push(format!("Relay held_ticks={held} expirations={expired} max_gap_ms={gap}"));
+                    lines.push(format!(
+                        "Relay held_ticks={held} expirations={expired} max_gap_ms={gap}"
+                    ));
                     lines.extend(self.log.iter().cloned());
                     ui.ctx().copy_text(lines.join("\r\n"));
                     self.note("日志已复制。", GREEN);
                 }
-                if ui.add_enabled_ui(self.busy.is_none(),|ui|button(ui,"重新检查插件",168.,false)).inner{
+                if ui
+                    .add_enabled_ui(self.busy.is_none(), |ui| {
+                        button(ui, "重新检查插件", 168., false)
+                    })
+                    .inner
+                {
                     self.check_drivers();
                 }
                 if button(ui, "清空", 96., false) {
                     self.log.clear();
                 }
             });
+            label(ui, &self.versions(), 15., GREEN);
             label(
                 ui,
                 "仅记录本次操作，不包含 IP、密码或配对密钥。",
@@ -1732,7 +1796,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
         .map_err(io::Error::other)?;
     let mut viewport = e::ViewportBuilder::default()
         .with_icon(icon)
-        .with_inner_size([848., if language::code() == "ja" { 935. } else { 889. }])
+        .with_inner_size([848., if language::code() == "ja" { 962. } else { 918. }])
         .with_min_inner_size([760., 610.]);
     if preview.is_some() {
         viewport = viewport.with_position([-2400., -1500.]).with_active(false);
@@ -1763,6 +1827,12 @@ pub fn open(args: &[String]) -> io::Result<()> {
                 },
                 save: demo_saved,
                 stored: demo_saved,
+                pc_runtime: if preview.is_some() {
+                    "2.19.7".into()
+                } else {
+                    logged_steamvr_version()
+                },
+                frame_runtime: demo_saved.then(|| ("2.19.5".into(), "0.5.12".into())),
                 headset_version: demo_saved.then(|| env!("CARGO_PKG_VERSION").to_owned()),
                 disabled: false,
                 opened: Instant::now(),

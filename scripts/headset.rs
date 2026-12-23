@@ -37,6 +37,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 pub enum Event {
     Step(&'static str),
     Version(String, bool),
+    Runtime(String, String),
     Detail(String),
     Owner(String),
     Candidate(String),
@@ -142,6 +143,9 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         "adddriver" => "vrpathreg adddriver frame_finger_correction",
         "find-audit" => "vrpathreg finddriver frame_scalar_audit",
         "find-driver" => "vrpathreg finddriver frame_finger_correction",
+        "dash-init" => "Dashboard VR_Init (EVRInitError)",
+        "dash-apps" => "Dashboard IVRApplications unavailable",
+        "dash-manifest" => "Dashboard manifest (EVRApplicationError)",
         "dashboard-register" => "dashboard register",
         "dashboard-unregister" => "dashboard unregister",
         "dashboard-enable" => "dashboard enable",
@@ -175,7 +179,7 @@ fn diagnostic(line: &[u8]) -> Option<String> {
     if parts.next().is_some()
         || !(-255..=if matches!(key, "ref-retry" | "ref-age") {
             999999
-        } else if key.starts_with("ref-") {
+        } else if key.starts_with("ref-") || key.starts_with("dash-") {
             9999
         } else {
             255
@@ -585,10 +589,23 @@ impl Connection {
         };
         let data = self.request(cmd, body).await?;
         let info: serde_json::Value = serde_json::from_slice(&data).map_err(|_| REMOTE)?;
+        // Show the runtime even if setup failed and the installation rolled back.
+        if let Some(runtime) = info.get("runtime") {
+            let _ = self.tx.send(Event::Runtime(
+                runtime_field(&runtime["steamvr"]),
+                runtime_field(&runtime["steamos"]),
+            ));
+        }
         if let Some(drivers) = info.get("drivers") {
             driver_info::report("Frame", drivers, &self.tx);
         }
         if let Some(code) = info["error"].as_str() {
+            if matches!(code, "dashboard" | "verify") {
+                step(
+                    &self.tx,
+                    "电脑和头显的 SteamVR 需分别更新。若仍有问题，请复制执行日志反馈。",
+                );
+            }
             return Err(problem(code));
         }
         if op == "inspect" {
@@ -604,12 +621,25 @@ impl Connection {
         Ok(info)
     }
 }
+fn numeric_part(x: &str) -> bool {
+    !x.is_empty() && x.len() <= 3 && x.bytes().all(|b| b.is_ascii_digit())
+}
+fn dotted(v: &str) -> bool {
+    v.split('.').count() == 3 && v.split('.').all(numeric_part)
+}
+fn runtime_field(value: &serde_json::Value) -> String {
+    value
+        .as_str()
+        .filter(|v| dotted(v))
+        .unwrap_or("unknown")
+        .to_owned()
+}
 fn valid_version(v: &serde_json::Value) -> Option<&str> {
     let n = v["version"].as_str()?;
     (matches!(n, "unknown" | "none")
-        || (n.split('.').count() == 3
-            && n.split('.')
-                .all(|x| !x.is_empty() && x.len() <= 3 && x.bytes().all(|b| b.is_ascii_digit()))))
+        || dotted(n)
+        || n.split_once("-pre-")
+            .is_some_and(|(base, serial)| dotted(base) && numeric_part(serial)))
     .then_some(n)
 }
 fn report(tx: &Sender<Event>, v: &serde_json::Value) {
@@ -623,7 +653,11 @@ fn problem(code: &str) -> &'static str {
         "device" => "请确认所选设备是 Steam Frame。",
         "busy" => "头显调校面板仍在运行，请退出后重试。",
         "start" => "无法启动头显 SteamVR，请在头显上启动后重试。",
-        "restart" | "verify" | "dashboard" => "头显启动验证失败，请查看执行日志中的恢复结果。",
+        "dashboard" => {
+            "头显面板注册或启用失败。请在头显上更新 SteamOS 和 SteamVR，重启头显后重试。"
+        }
+        "verify" => "头显启动验证超时。请在头显上更新 SteamOS 和 SteamVR，重启头显后重试。",
+        "restart" => "头显 SteamVR 重启失败。请重启头显后重试。",
         "path" => "插件路径含链接或其他应用文件，已停止清理。",
         "registry" => "无法读取或更新头显驱动注册，请检查 OpenVR 配置。",
         "cleanup" => "旧面板注销失败，请重启头显 SteamVR 后再试。",
@@ -1152,6 +1186,24 @@ mod tests {
             "https://partner.steamgames.com/doc/steamhardware/steamframe/setup"
         );
         assert_eq!(USER, "steamos");
+    }
+    #[test]
+    fn runtime_diagnostics_are_bounded_and_distinct() {
+        assert_eq!(runtime_field(&serde_json::json!("2.19.7")), "2.19.7");
+        for bad in ["2.19.7 private", "2.19.7-pre-2", "2.19.7.1", "foo", "1..1"] {
+            assert_eq!(runtime_field(&serde_json::json!(bad)), "unknown");
+        }
+        assert!(diagnostic(b"FFT1 dash-init 105 0 openvr")
+            .unwrap()
+            .contains("EVRInitError"));
+        assert!(diagnostic(b"FFT1 dash-apps 3 0 openvr")
+            .unwrap()
+            .contains("IVRApplications"));
+        assert!(diagnostic(b"FFT1 dash-init 105 0 openvr private").is_none());
+        for code in ["dashboard", "verify"] {
+            assert!(problem(code).contains("SteamOS"));
+        }
+        assert_ne!(problem("dashboard"), problem("install"));
     }
     #[test]
     fn valid_versions() {
