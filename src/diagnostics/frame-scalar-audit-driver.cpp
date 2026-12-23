@@ -12,7 +12,7 @@ extern "C" void framecurl_cleanup();
 extern "C" void framecurl_frame();
 extern "C" bool framecurl_refs_ready();
 extern "C" void framecurl_live(bool);
-extern "C" void framecurl_hands(unsigned);
+extern "C" void framecurl_hands(unsigned,unsigned);
 extern "C" void framecurl_skeleton_devices(uint64_t);
 extern "C" int framecurl_model_role(const char*);
 extern "C" void framecurl_register(unsigned,unsigned long long,const char*);
@@ -589,7 +589,15 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
             if(!restore)structuralStatus=std::string(enabled?"active ":trial.state()==State::Verified?"verified ":"observing ")+std::to_string(trial.witnessed());
         }
         #ifdef FRAME_CURL
-        framecurl_hands(restore ? 0u : (handles[0]?1u:0u)|(handles[4]?2u:0u));
+        // A role bit cannot distinguish stale or duplicate Frame devices.
+        const auto boundDevice=[&](unsigned row)->unsigned {
+            if(restore || !handles[row] || !bindings[row])return 64;
+            const unsigned id=bindings[row]->device.index;
+            for(unsigned i=row;i<row+4;++i)
+                if(!bindings[i] || bindings[i]->device.index!=id || (handles[i]>>32)!=id)return 64;
+            return id;
+        };
+        framecurl_hands(boundDevice(0),boundDevice(4));
         framecurl_live(!restore&&enabled&&fresh);
 #endif
         if(restore){

@@ -83,6 +83,18 @@ unsafe fn side(props: P, c: u64) -> Option<usize> {
         _ => None,
     }
 }
+#[allow(dead_code)] // Headset only
+pub(super) unsafe fn candidates(props: P) -> [u64; 2] {
+    let mut roles = [0; 2];
+    for id in 1..64 {
+        let c = (table::<Props>(props).container)(props, id);
+        if let Some(hand) = side(props, c) {
+            roles[hand] |= 1u64 << id;
+        }
+    }
+    roles
+}
+#[allow(dead_code)] // PC companion uses property-only discovery.
 pub(super) unsafe fn ids(props: P) -> [u32; 2] {
     let mut ids = [64; 2];
     for i in 1..64 {
@@ -136,6 +148,8 @@ mod tests {
         let p = std::ptr::from_ref(&instance) as P;
         unsafe {
             assert_eq!(ids(p), [2, 3]);
+            // The headset must also see later devices with the same role.
+            assert_eq!(candidates(p), [(1 << 2) | (1 << 5), (1 << 3) | (1 << 4)]);
             assert_eq!(side(p, 1), None);
             assert_eq!(side(p, 4), Some(1));
             assert_eq!(side(p, 5), Some(0));

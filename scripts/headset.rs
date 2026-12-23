@@ -72,6 +72,18 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         "smoothing" => "Smoothing + stabilization",
         "auto-left" => "Left",
         "auto-right" => "Right",
+        "bind-left-waiting"
+        | "bind-left-scalar"
+        | "bind-left-connected"
+        | "bind-left-native"
+        | "pool-left"
+        | "flow-left" => "Left",
+        "bind-right-waiting"
+        | "bind-right-scalar"
+        | "bind-right-connected"
+        | "bind-right-native"
+        | "pool-right"
+        | "flow-right" => "Right",
         "caps-left" => "Left",
         "caps-right" => "Right",
         "caps-stale" => "No recent headset driver heartbeat",
@@ -217,6 +229,38 @@ fn diagnostic(line: &[u8]) -> Option<String> {
             .collect::<Vec<_>>()
             .join(",");
         return Some(format!("Frame · {task} native fallback=[{fallback}]"));
+    }
+    if key.starts_with("bind-") {
+        if !(1..=64).contains(&code) || !(1..=64).contains(&ms) {
+            return None;
+        }
+        let id = |n: u32| {
+            if n == 64 {
+                "none".into()
+            } else {
+                n.to_string()
+            }
+        };
+        let source = key.rsplit('-').next()?;
+        return Some(format!(
+            "Frame · {task} selected={} scalar_device={} selection={source}",
+            id(code as u32),
+            id(ms)
+        ));
+    }
+    if key.starts_with("pool-") {
+        if !(0..=63).contains(&code) || ms > code as u32 {
+            return None;
+        }
+        return Some(format!(
+            "Frame · {task} candidates={code} connected={ms} offline={}",
+            code as u32 - ms
+        ));
+    }
+    if key.starts_with("flow-") {
+        return (code >= 0).then(|| {
+            format!("Frame · {task} last interval skeleton_inputs={code} submitted={ms}")
+        });
     }
     if matches!(key, "caps-left" | "caps-right") {
         if code < 0 || ms & !(code as u32) != 0 {
@@ -1069,6 +1113,21 @@ mod tests {
             .unwrap()
             .contains("sampled=[trigger,ring] waiting=[grip]"));
         assert!(diagnostic(b"FFT1 caps-left 0 3 ok").is_none());
+        assert!(diagnostic(b"FFT1 bind-left-scalar 8 8 ok")
+            .unwrap()
+            .contains("selected=8 scalar_device=8 selection=scalar"));
+        assert!(diagnostic(b"FFT1 bind-right-waiting 64 64 ok")
+            .unwrap()
+            .contains("selected=none"));
+        assert!(diagnostic(b"FFT1 pool-left 2 1 ok")
+            .unwrap()
+            .contains("offline=1"));
+        assert!(diagnostic(b"FFT1 flow-right 50 49 ok")
+            .unwrap()
+            .contains("submitted=49"));
+        assert!(diagnostic(b"FFT1 pool-left 2 3 ok").is_none());
+        assert!(diagnostic(b"FFT1 bind-left-scalar 65 8 ok").is_none());
+        assert!(diagnostic(b"FFT1 bind-right-unknown 1 8 ok").is_none());
         assert!(diagnostic(b"FFT1 ref-age 12412 0 ok")
             .unwrap()
             .contains("12412 s ago"));

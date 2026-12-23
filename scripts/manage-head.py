@@ -2,7 +2,7 @@
 import math, struct, shutil, fcntl, hashlib, io, json, os, platform, re, signal, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
-VERSION = '1.1.0'
+VERSION = '1.1.1'
 LEGACY = {
     'ab501a32819b6f5057511cea389fb8a8294b2ee17e1936b2f2380530baccfec6':'0.4.1',
     '433e1685fc2fa8a99d9cf02c73cf3a7ab084933ebbd8c86a5832ef3b1a624ad3':'0.5.0',
@@ -316,6 +316,15 @@ def input_details():
     flags=status.split()
     trace('caps-state',int('linked=true' in flags)+2*int('live=true' in flags)+4*int('refs_ready=true' in flags))
     for side in ('left','right'):
+        # Only forward bounded fields. The driver uses 64 for no controller.
+        route=re.search(r'(?:^| )route_'+side+r'=(\d{1,2}),(\d{1,2}),(waiting|scalar|native|connected),([0-9a-f]{1,16}),([0-9a-f]{1,16}),(\d{1,9}),(\d{1,9})(?=\s|$)',status)
+        if route:
+            selected,bound=map(int,route.group(1,2))
+            roles,online=(int(v,16) for v in route.group(4,5))
+            if 1<=selected<=64 and 1<=bound<=64 and not (online & ~roles or roles & 1):
+                trace('bind-'+side+'-'+route[3],selected,bound)
+                trace('pool-'+side,roles.bit_count(),online.bit_count())
+                trace('flow-'+side,min(255,int(route[6])),min(600000,int(route[7])))
         group=re.search(r'\b'+side+r'_caps=\[([^\]]{0,1500})\]',status)
         if not group:continue
         channels=('trigger','grip','ring','pinky','bumper','thumbrest','thumbstick','system')

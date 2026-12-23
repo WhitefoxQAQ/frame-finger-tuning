@@ -6,6 +6,7 @@ mod native;
 mod poses;
 #[cfg(target_os = "linux")]
 mod relay;
+mod routing;
 mod separation;
 mod smoothing;
 mod thumb;
@@ -100,9 +101,10 @@ fn report(s: &str) {
 static ORIG: OnceLock<Update> = OnceLock::new();
 static API: AtomicUsize = AtomicUsize::new(0);
 static PROPS: AtomicUsize = AtomicUsize::new(0);
-static LEFT: AtomicU32 = AtomicU32::new(64);
-static RIGHT: AtomicU32 = AtomicU32::new(64);
-static HANDS: AtomicU32 = AtomicU32::new(0);
+use routing::{Pair, NONE};
+static SELECTED: Pair = Pair::empty();
+static BOUND: Pair = Pair::empty();
+static SEEN: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
 // Keep the public skeleton path independent from scalar observation.
 static SKELETON_DEVICES: AtomicU64 = AtomicU64::new(0);
 static SKELETON_UNTIL: AtomicU64 = AtomicU64::new(0);
@@ -130,19 +132,23 @@ fn route_masks(ids: [u32; 2], mode: u32, scalar: u32, devices: u64) -> (u32, u32
         caps,
     )
 }
-fn routes(ids: [u32; 2], mode: u32) -> (u32, u32) {
-    let t = ms();
-    let scalar = if SESSION.load(Acquire) > t {
-        HANDS.load(Acquire)
-    } else {
-        0
-    };
-    let connected = if SKELETON_UNTIL.load(Acquire) > t {
+fn connected(t: u64) -> u64 {
+    if SKELETON_UNTIL.load(Acquire) > t {
         SKELETON_DEVICES.load(Acquire)
     } else {
         0
-    };
-    route_masks(ids, mode, scalar, connected)
+    }
+}
+fn bindings(t: u64) -> [u32; 2] {
+    if SESSION.load(Acquire) > t {
+        BOUND.get()
+    } else {
+        [NONE; 2]
+    }
+}
+fn routes(ids: [u32; 2], mode: u32) -> (u32, u32) {
+    let t = ms();
+    route_masks(ids, mode, routing::matching(ids, bindings(t)), connected(t))
 }
 #[test]
 fn independent_bone_route_requires_identity_and_connection() {
@@ -156,20 +162,24 @@ fn independent_bone_route_requires_identity_and_connection() {
     assert_eq!(route_masks(ids, 0, 0, 24), (0, 0));
 }
 #[cfg_attr(not(test), no_mangle)]
-pub extern "C" fn framecurl_hands(mask: u32) {
-    let lost = HANDS.swap(mask, AcqRel) & !mask;
-    for (side, id) in [LEFT.load(Acquire), RIGHT.load(Acquire)]
-        .into_iter()
-        .enumerate()
-    {
-        if lost & (1 << side) != 0 {
-            METER_TIME[side].store(0, Release);
-            channels::clear_device(id);
-            thumb::clear(side);
-            if let Ok(mut cache) = CACHE[side].try_lock() {
-                *cache = None;
+pub extern "C" fn framecurl_hands(left: u32, right: u32) {
+    let new = [left, right];
+    let old = BOUND.replace(new);
+    for (side, id) in old.into_iter().enumerate() {
+        if id != NONE && id != new[side] {
+            // The census may already have registered the new role's channels.
+            if !new.contains(&id) {
+                channels::clear_device(id);
             }
+            reset_side(side);
         }
+    }
+}
+fn reset_side(side: usize) {
+    METER_TIME[side].store(0, Release);
+    thumb::clear(side);
+    if let Ok(mut cache) = CACHE[side].try_lock() {
+        *cache = None;
     }
 }
 static SPREAD_MODE: AtomicU32 = AtomicU32::new(0);
@@ -221,9 +231,11 @@ pub extern "C" fn framecurl_observations(id: u32) -> u64 {
     if id == 0 || id >= 64 || SESSION.load(Acquire) <= ms() {
         return 0;
     }
-    if id == LEFT.load(Acquire) {
+    let [left, right] = SELECTED.get();
+    let bound = BOUND.get();
+    if id == left && id == bound[0] {
         COUNTS[0].load(Acquire)
-    } else if id == RIGHT.load(Acquire) {
+    } else if id == right && id == bound[1] {
         COUNTS[1].load(Acquire)
     } else {
         0
@@ -267,14 +279,14 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
     let dest = std::slice::from_raw_parts_mut(out, 74);
     if ms() >= LOAD_THUMB.load(Relaxed) {
         LOAD_THUMB.store(ms() + 80, Relaxed);
-        apply_thumbs([LEFT.load(Acquire), RIGHT.load(Acquire)]);
+        apply_thumbs(SELECTED.get());
     }
     dest.fill(-1);
     if REF.get().is_none() {
         return;
     }
     let mode = MODE.load(Acquire);
-    let ids = [LEFT.load(Acquire), RIGHT.load(Acquire)];
+    let ids = SELECTED.get();
     let (hands, caps) = routes(ids, mode);
     for (side, id) in ids.into_iter().enumerate() {
         if hands & (1 << side) == 0 {
@@ -396,19 +408,27 @@ pub unsafe extern "C" fn framecurl_frame() {
     }
     #[cfg(target_os = "linux")]
     relay::refresh();
-    let ids = controller::ids(p);
-    for (side, old) in [LEFT.load(Acquire), RIGHT.load(Acquire)]
-        .into_iter()
-        .enumerate()
-    {
-        if old != ids[side] {
-            METER_TIME[side].store(0, Release);
-            thumb::clear(side);
+    let t = ms();
+    let devices = connected(t);
+    let bound = bindings(t);
+    let roles = controller::candidates(p);
+    let previous = SELECTED.get();
+    let samples = SEEN.each_ref().map(|n| n.swap(0, Relaxed));
+    let mut recent = 0u64;
+    for (id, count) in samples.iter().enumerate() {
+        if *count != 0 {
+            recent |= 1u64 << id;
+        }
+    }
+    let chosen = [0, 1].map(|i| routing::choose(roles[i], devices, bound[i], recent, previous[i]));
+    let ids = chosen.map(|(id, _)| id);
+    for side in 0..2 {
+        if previous[side] != ids[side] {
+            reset_side(side);
         }
     }
     apply_thumbs(ids);
-    LEFT.store(ids[0], Release);
-    RIGHT.store(ids[1], Release);
+    SELECTED.replace(ids);
     let mode = fs::read_to_string(home().join("curl-mode.txt"))
         .unwrap_or_default()
         .trim()
@@ -477,7 +497,27 @@ pub unsafe extern "C" fn framecurl_frame() {
     let strength = SPREAD.load(Acquire);
     let [lip, lspread] = joints(0);
     let [rip, rspread] = joints(1);
-    report(&format!("mode={mode} relay=direct strength={strength} ip_L_R={lip},{rip} spread_L_R={lspread},{rspread} auto_native_L_R={lf},{rf} scalar_hands={scalar_hands} hands={hands} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
+    // Sample counters here, never format or write from the input callback.
+    static LAST_SUBMITTED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    let [left_route, right_route] = [0, 1].map(|i| {
+        let incoming = samples.get(ids[i] as usize).copied().unwrap_or(0);
+        let last = LAST_SUBMITTED[i].swap(cnt[i], Relaxed);
+        let submitted = cnt[i].saturating_sub(last);
+        let (incoming, submitted) = if previous[i] == ids[i] {
+            (incoming, submitted)
+        } else {
+            (0, 0)
+        };
+        format!(
+            "{},{},{},{:x},{:x},{incoming},{submitted}",
+            ids[i],
+            bound[i],
+            chosen[i].1,
+            roles[i],
+            roles[i] & devices
+        )
+    });
+    report(&format!("mode={mode} route_left={left_route} route_right={right_route} connected={devices:x} recent_bones={recent:x} relay=direct strength={strength} ip_L_R={lip},{rip} spread_L_R={lspread},{rspread} auto_native_L_R={lf},{rf} scalar_hands={scalar_hands} hands={hands} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
 }
 unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: u32) -> i32 {
     let Some(&orig) = ORIG.get() else { return 1 };
@@ -495,7 +535,8 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     {
         return pass();
     }
-    let ids = [LEFT.load(Acquire), RIGHT.load(Acquire)];
+    SEEN[id as usize].fetch_add(1, Relaxed);
+    let ids = SELECTED.get();
     let Some(side) = ids.iter().position(|v| *v == id) else {
         return pass();
     };
@@ -740,6 +781,8 @@ pub unsafe extern "C" fn framecurl_init(ctx: P) -> i32 {
 pub unsafe extern "C" fn framecurl_cleanup() {
     MODE.store(0, Release);
     PROPS.store(0, Release);
+    SELECTED.replace([NONE; 2]);
+    BOUND.replace([NONE; 2]);
     let p = API.swap(0, AcqRel) as *const Input005;
     if !p.is_null() {
         let _ = bind_skeleton(&*p, false);
@@ -772,8 +815,8 @@ fn native_skeleton_without_scalar_session_has_green_output_but_no_calibration_sa
     assert!(ORIG.set(accept).is_ok());
     assert!(REF.set([open, closed, open, closed]).is_ok());
     MODE.store(13, Release);
-    LEFT.store(53, Release);
-    HANDS.store(0, Release);
+    SELECTED.replace([53, NONE]);
+    BOUND.replace([NONE; 2]);
     SESSION.store(0, Release);
     framecurl_skeleton_devices(1u64 << 53);
     let submit = || unsafe { smooth(ptr::null_mut(), 53u64 << 32 | 1, 1, hand.as_ptr(), 31) };
@@ -793,5 +836,5 @@ fn native_skeleton_without_scalar_session_has_green_output_but_no_calibration_sa
     assert_eq!(submit(), 0);
     assert_eq!(COUNTS[0].load(Acquire), 1);
     MODE.store(0, Release);
-    LEFT.store(64, Release);
+    SELECTED.replace([NONE; 2]);
 }

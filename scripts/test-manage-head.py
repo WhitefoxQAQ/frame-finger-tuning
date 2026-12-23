@@ -312,6 +312,22 @@ class Lifecycle(unittest.TestCase):
             m.input_details()
             log.assert_called_with('caps-stale')
 
+    def test_route_binding_diagnostics(self):
+        m.STATE.mkdir(parents=True,exist_ok=True)
+        path=m.STATE/'curl-status.txt'
+        path.write_text('route_left=8,8,scalar,140,100,51,50 route_right=64,64,waiting,280,0,0,0')
+        with patch.object(m,'trace') as log:
+            m.input_details()
+            log.assert_any_call('bind-left-scalar',8,8)
+            log.assert_any_call('pool-left',2,1)
+            log.assert_any_call('flow-left',51,50)
+            log.assert_any_call('bind-right-waiting',64,64)
+            log.assert_any_call('pool-right',2,0)
+            path.write_text('route_left=8,8,scalar,40,100,51,50 route_right=64,64,private,280,0,0,0')
+            log.reset_mock()
+            m.input_details()
+            log.assert_called_once_with('caps-state',0)
+
     def test_background_logs_only_import_known_format(self):
         self.run_action('install')
         (m.STATE/'reference-status.txt').write_text('private text\nFFT1 ref-right-fist 16 140 openvr\nFFT1 ref-left-open 13 70 openvr private\n')
