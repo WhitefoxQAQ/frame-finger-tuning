@@ -2,7 +2,7 @@ name: Public build
 
 on:
   push:
-    branches: [main, 'fix/1.1.3-alpha2']
+    branches: [main]
     tags: ['v*']
   pull_request:
     branches: [main]

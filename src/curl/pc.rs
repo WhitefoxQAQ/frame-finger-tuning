@@ -73,12 +73,12 @@ struct Page {
 fn dir() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("FrameCurlLink")
 }
-fn report(s: &str) {
+fn report(s: &str) -> bool {
     let root = dir();
     let tmp = root.join("status.tmp");
-    if fs::write(&tmp, format!("pid={} {s}\n", std::process::id())).is_ok() {
-        let _ = fs::rename(tmp, root.join("status.txt"));
-    }
+    fs::write(&tmp, format!("pid={} {s}\n", std::process::id()))
+        .and_then(|_| fs::rename(tmp, root.join("status.txt")))
+        .is_ok()
 }
 // Report only the module name of a foreign skeleton callback in this
 // process. A module in the chain may still forward input correctly.
@@ -327,14 +327,73 @@ fn reused_index_never_inherits_the_old_role() {
 }
 #[test]
 fn busy_stream_skips_frame_without_blocking() {
+    let _serial = FRAME_TEST.lock().unwrap();
     let _busy = STREAM.lock().unwrap();
     let before = FRAME_SKIPPED.load(Relaxed);
     unsafe { frame(ptr::null_mut()) };
     assert_eq!(FRAME_SKIPPED.load(Relaxed), before + 1);
 }
+#[cfg(test)]
+static FRAME_TEST: Mutex<()> = Mutex::new(());
+#[test]
+fn queued_poses_do_not_override_clear_on_resume() {
+    let _serial = FRAME_TEST.lock().unwrap();
+    let dir = std::env::temp_dir().join(format!("fft-backlog-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let source = UdpSocket::bind("127.0.0.1:0").unwrap();
+    source.connect(socket.local_addr().unwrap()).unwrap();
+    let live = std::sync::Arc::new(pc_status::Live::start(&dir, "test").unwrap());
+    *STREAM.lock().unwrap() = Some(Stream {
+        socket,
+        live,
+        last_stamp: 0,
+        stale: 0,
+        backlog: 0,
+        discovery: Discovery::default(),
+        last: Instant::now(),
+        packets: 0,
+        mode: 0,
+        flags: 0,
+        previous: [0; 2],
+    });
+    let mut buf = [0; 1992];
+    buf[..6].copy_from_slice(b"FC01\x0d\x03");
+    for chunk in buf[8..].chunks_exact_mut(32) {
+        chunk[16..20].copy_from_slice(&1f32.to_le_bytes());
+    }
+    for _ in 0..16 {
+        local_packet::send(&source, &buf, true).unwrap();
+    }
+    let mut stop = buf;
+    stop[4..6].fill(0);
+    local_packet::send(&source, &stop, true).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    for _ in 0..2 {
+        unsafe {
+            frame(ptr::null_mut());
+        }
+        assert!(POSE.iter().all(|p| p.read().is_none()));
+    }
+    local_packet::send(&source, &buf, true).unwrap();
+    unsafe {
+        frame(ptr::null_mut());
+    }
+    assert!(POSE.iter().all(|p| p.read().is_some()));
+    let s = STREAM.lock().unwrap().take().unwrap();
+    assert_eq!(s.backlog, 1);
+    assert_eq!(s.stale, 17);
+    drop(s);
+    for p in &POSE {
+        p.publish(None);
+    }
+    fs::remove_file(dir.join("status.live")).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
 struct Stream {
     discovery: Discovery,
-    owner: (usize, String),
+
     live: std::sync::Arc<pc_status::Live>,
     last_stamp: u64,
     stale: u64,
@@ -507,7 +566,7 @@ unsafe extern "C" fn init(_: P, ctx: P) -> i32 {
             backlog: 0,
             live: live.clone(),
             discovery: Discovery::default(),
-            owner: (0, String::new()),
+
             last: Instant::now(),
             packets: 0,
             mode: 0,
@@ -529,7 +588,10 @@ unsafe extern "C" fn init(_: P, ctx: P) -> i32 {
         report("port-error");
         return 0;
     }
-    report(&format!("ready driver_build={BUILD} mapped=1 timed=1"));
+    if !report(&format!("ready driver_build={BUILD} mapped=1 timed=1")) {
+        cleanup(ptr::null_mut());
+        report("status-error");
+    }
     0
 }
 unsafe extern "C" fn frame(this: P) {
@@ -649,16 +711,17 @@ unsafe fn frame_inner(_: P) {
     let active = POSE.each_ref().map(|x| x.read().is_some());
     let received = (active[0] as u8) | ((active[1] as u8) << 1);
     let synced = received & submitted;
+    // Resolving a DLL name can take the Windows loader lock. Only resolve
+    // during Init, and report subsequent owner changes without a lookup.
     let input = API.load(Acquire) as *const Input005;
-    if let Some(api) = input.as_ref() {
-        let address = api.update_skeleton.load(Acquire);
-        if address != s.owner.0 {
-            s.live.stage(5);
-            s.owner = (address, callback_owner(api));
-            s.live.stage(3);
-        }
-    }
-    let owner = &s.owner.1;
+    let owner = if input
+        .as_ref()
+        .is_some_and(|api| api.update_skeleton.load(Acquire) != pose as *const () as usize)
+    {
+        " callback_changed=1"
+    } else {
+        ""
+    };
     let callback_total = CALLBACKS.each_ref().map(|v| v.load(Relaxed));
     let callback_max = MAX_CALLBACK_US.each_ref().map(|v| v.load(Relaxed));
     let original_max = MAX_ORIGINAL_US.each_ref().map(|v| v.load(Relaxed));

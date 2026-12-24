@@ -201,6 +201,8 @@ impl Monitor {
             "请先安装并运行一次 SteamVR"
         } else if drv.contains("unsupported-layout") || drv.contains("unsupported-api") {
             "当前驱动接口不可用，已保留原生输入"
+        } else if driver && matches!(drv.split_whitespace().nth(1), Some("socket-error"|"port-error"|"status-error"|"stream-busy")) {
+            "电脑驱动初始化失败，请复制执行日志后重启 SteamVR。"
         } else if enabled && relay.contains("pairing-") {
             "配对信息失效，请重新配对"
         } else {
@@ -1588,6 +1590,9 @@ impl eframe::App for Desk {
                     ui.horizontal_wrapped(|ui| {
                         label(ui, "可能相关的驱动，尚未确认冲突。", 15., AMBER);
                         label(ui, &self.candidates.join("  /  "), 15., TEXT);
+                        if self.candidates.iter().any(|s|s.contains("Bigscreen Beyond Utility")){
+                            label(ui,"仅使用 Steam Frame 通常无需 Beyond 工具。若启动游戏时 SteamVR 崩溃，可检查是否仍在加载该插件。",14.,MUTED);
+                        }
                     });
                     label(
                         ui,

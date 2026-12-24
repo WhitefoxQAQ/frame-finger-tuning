@@ -112,6 +112,7 @@ fn heartbeat_detail(raw: &str, age_ms: u64, current_pid: Option<u32>) -> String 
             "skipped=",
             "entered=",
             "returned=",
+            "callback_changed=",
             "stale_udp=",
             "backlog=",
             "frame_calls=",
@@ -194,10 +195,12 @@ pub fn snapshot_lines() -> Vec<String> {
     };
     if let Some(log) = cfg["log"][0].as_str().filter(|s| local_path(s)) {
         for name in ["vrserver.txt", "vrserver.previous.txt"] {
-            if let Ok(data) = read_tail(&Path::new(log).join(name), 1024 * 1024) {
+            // Include a normal 10 MiB vrserver rotation. This runs only on
+            // the Copy log worker and never forwards raw log content.
+            if let Ok(data) = read_tail(&Path::new(log).join(name), 12 * 1024 * 1024) {
                 if let Some(ms) = watchdog_ms(&data) {
                     lines.push(format!(
-                        "PC · {name} framecurl_link server_main watchdog_ms={ms}"
+                        "PC · {name} recorded framecurl_link server_main watchdog_ms={ms} (session not verified)"
                     ));
                 }
             }

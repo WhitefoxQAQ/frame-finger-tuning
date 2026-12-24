@@ -168,6 +168,8 @@ pub fn tr(s: &str) -> &str {
 "操作未完成，请检查头显连接和上面的提示"=>["Check the headset connection and the message above.","接続と上のメッセージを確認してください。"],
 "按回车返回 "=>["Press Enter to return ","Enter キーで戻る"],
 "请先安装并运行一次 SteamVR"=>["Install and start SteamVR first.","先に SteamVR をインストールして起動してください。"],
+"电脑驱动初始化失败，请复制执行日志后重启 SteamVR。"=>["PC driver failed to start. Copy the activity log before restarting SteamVR.","PC ドライバーの初期化に失敗しました。実行ログをコピーしてから SteamVR を再起動してください。"],
+"仅使用 Steam Frame 通常无需 Beyond 工具。若启动游戏时 SteamVR 崩溃，可检查是否仍在加载该插件。"=>["Steam Frame alone usually doesn't need the Beyond utility. If SteamVR crashes at game launch, check whether the add-on still loads.","Steam Frame のみなら通常 Beyond ユーティリティは不要です。ゲーム起動時に SteamVR が落ちる場合は、アドオンが読み込まれていないか確認してください。"],
 "当前驱动接口不可用，已保留原生输入"=>["Driver unavailable. Native input is active.","ドライバーが使用できないため標準入力を使用します。"],
 "配对信息失效，请重新配对"=>["Pair again to refresh the connection.","ペアリングを更新してください。"],
 "需要检查"=>["Needs attention","要確認"],

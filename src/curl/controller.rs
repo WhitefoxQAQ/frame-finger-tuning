@@ -43,43 +43,59 @@ pub unsafe extern "C" fn framecurl_model_role(name: *const c_char) -> i32 {
     model_role(CStr::from_ptr(name).to_bytes())
 }
 
-unsafe fn property(props: P, c: u64, key: i32, tag: u32, buf: &mut [u8]) -> Option<usize> {
-    let mut r = Read {
-        key,
-        buf: buf.as_mut_ptr().cast(),
-        size: buf.len() as u32,
-        tag,
-        needed: 0,
-        err: -1,
-    };
-    let rc = (table::<Props>(props).read)(props, c, &mut r, 1);
-    (rc == 0 && r.err == 0 && r.tag == tag && r.needed > 0 && r.needed <= r.size)
-        .then_some(r.needed as usize)
-}
-unsafe fn name(props: P, c: u64, key: i32, buf: &mut [u8]) -> Option<&[u8]> {
-    let n = property(props, c, key, 5, buf)?;
-    CStr::from_bytes_with_nul(&buf[..n])
-        .ok()
-        .map(CStr::to_bytes)
+// One SDK batch per candidate. Check individual results because older
+// Frame drivers may supply a model name but no role hint.
+impl Read {
+    fn new(key: i32, tag: u32, buf: &mut [u8]) -> Self {
+        Self {
+            key,
+            tag,
+            buf: buf.as_mut_ptr().cast(),
+            size: buf.len() as u32,
+            needed: 0,
+            err: -1,
+        }
+    }
+    fn ok(&self, tag: u32) -> bool {
+        self.err == 0 && self.tag == tag && self.needed > 0 && self.needed <= self.size
+    }
+    fn name<'a>(&self, buf: &'a [u8]) -> Option<&'a [u8]> {
+        if !self.ok(5) {
+            return None;
+        }
+        CStr::from_bytes_with_nul(buf.get(..self.needed as usize)?)
+            .ok()
+            .map(CStr::to_bytes)
+    }
 }
 unsafe fn side(props: P, c: u64) -> Option<usize> {
-    let mut buf = [0; 128];
-    if c == 0 || name(props, c, 7000, &mut buf)? != b"frame_controller" {
+    if c == 0 {
         return None;
     }
+    let mut kind = [0; 128];
     let mut hint = [0; 4];
-    let role = match property(props, c, 3007, 2, &mut hint) {
-        Some(4) => i32::from_ne_bytes(hint),
-        _ => 0,
+    let mut model = [0; 128];
+    let mut batch = [
+        Read::new(7000, 5, &mut kind),
+        Read::new(3007, 2, &mut hint),
+        Read::new(1001, 5, &mut model),
+    ];
+    (table::<Props>(props).read)(props, c, batch.as_mut_ptr(), batch.len() as u32);
+    if batch[0].name(&kind)? != b"frame_controller" {
+        return None;
+    }
+    let role = if batch[1].ok(2) && batch[1].needed == 4 {
+        i32::from_ne_bytes(hint)
+    } else {
+        0
     };
-    match role {
+    match if role == 0 {
+        model_role(batch[2].name(&model)?)
+    } else {
+        role
+    } {
         1 => Some(0),
         2 => Some(1),
-        0 => match model_role(name(props, c, 1001, &mut buf)?) {
-            1 => Some(0),
-            2 => Some(1),
-            _ => None,
-        },
         _ => None,
     }
 }
@@ -120,24 +136,28 @@ mod tests {
     unsafe extern "C" fn container(_: P, id: u32) -> u64 {
         id as u64
     }
-    unsafe extern "C" fn read(_: P, c: u64, r: *mut Read, _: u32) -> i32 {
-        let r = &mut *r;
-        let data: &[u8] = match (c, r.key) {
-            (1, 7000) => b"other\0",
-            (2..=6, 7000) => b"frame_controller\0",
-            (2, 1001) => b"Roy_Left\0",
-            (3, 1001) => b"Steam_Frame_Controller_Right\0",
-            (4, 3007) => &2i32.to_ne_bytes(),
-            (4, 1001) => b"Roy_Left\0",
-            (5, 3007) => &0i32.to_ne_bytes(),
-            (5, 1001) => b"Steam_Frame_Controller_Left\0",
-            (6, 1001) => b"unknown\0",
-            _ => return 1,
-        };
-        data.as_ptr()
-            .copy_to_nonoverlapping(r.buf.cast(), data.len());
-        r.needed = data.len() as u32;
-        r.err = 0;
+    unsafe extern "C" fn read(_: P, c: u64, r: *mut Read, n: u32) -> i32 {
+        if n != 3 {
+            return 1;
+        }
+        for r in std::slice::from_raw_parts_mut(r, n as usize) {
+            let data: &[u8] = match (c, r.key) {
+                (1, 7000) => b"other\0",
+                (2..=6, 7000) => b"frame_controller\0",
+                (2, 1001) => b"Roy_Left\0",
+                (3, 1001) => b"Steam_Frame_Controller_Right\0",
+                (4, 3007) => &2i32.to_ne_bytes(),
+                (4, 1001) => b"Roy_Left\0",
+                (5, 3007) => &0i32.to_ne_bytes(),
+                (5, 1001) => b"Steam_Frame_Controller_Left\0",
+                (6, 1001) => b"unknown\0",
+                _ => continue,
+            };
+            data.as_ptr()
+                .copy_to_nonoverlapping(r.buf.cast(), data.len());
+            r.needed = data.len() as u32;
+            r.err = 0;
+        }
         0
     }
     #[test]
