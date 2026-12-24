@@ -570,6 +570,10 @@ class Lifecycle(unittest.TestCase):
         meta=dict(id=ident,port=12345,host=m.digest(base/'auto-host.py'),sender=m.digest(base/'send-hand.py'))
         with patch.object(m,'call',return_value=subprocess.CompletedProcess([],0)):
             self.assertTrue(m.peer_ready(meta))
+            (base/'auto-host.py').write_text('previous relay')
+            self.assertFalse(m.peer_ready(meta))
+            (base/'auto-host.py').write_bytes(b'')
+            self.assertTrue(m.peer_ready(meta))
             (base/'send-hand.py').write_text('updated')
             self.assertFalse(m.peer_ready(meta))
     def test_diagnostics_are_structured(self):

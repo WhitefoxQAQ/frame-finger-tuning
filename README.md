@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh.md) · [日本語](README.jp.md)
 
-[Download v1.1.2 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.2/FrameFingerTuning-1.1.2.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [Verify a build](#verify-a-github-actions-build)
+[Download v1.1.3 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.3/FrameFingerTuning-1.1.3.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [Verify a build](#verify-a-github-actions-build)
 
 [![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)
 
@@ -10,16 +10,13 @@ Frame Finger Tuning turns capacitive input from the standard Steam Frame control
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction). This edition builds on [SgZincanya/frame-finger-tuning at 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d). Independent community software, unaffiliated with Valve. The Windows executable is unsigned.
 
-## What changed in 1.1.2
+## What changed in 1.1.3
 
-### Finger tracking
-- The trigger and bumper now have separate deadzones and full-touch settings. Turn on **Deadzone + Max** to use both calibrated values for finger spread. Green bars show filtered output.
-- Trigger and grip travel lock index and middle finger curl at 20% and release it at 15%. Smoothing now ranges from 0% to 200%, with a 75% default for new installs. Upgrades keep your settings. Small movements are less likely to trigger a fast response.
+- Fixed cases where hands were swapped after reconnecting, old poses briefly reappeared after a pause, or a status refresh showed a false disconnect.
+- Reduced device queries and file I/O on SteamVR’s main thread. Improved reconnection after long Steam Link sessions.
+- Added diagnostics for driver callbacks and discarded stale packets. The installer flags Bigscreen Beyond Utility as a possible conflict without disabling any add-ons.
 
-### Installation and startup
-- Reduced device queries and waits during SteamVR startup on the headset. If safe mode has blocked this driver, confirming installation allows one attempt to re-enable it. Startup verification failures trigger rollback. The activity log now includes more detail about timeouts.
-
-Run **FrameFingerTuning-1.1.2.exe** to update both devices. The app asks before installing and restarting SteamVR on the headset. Cancel to leave the installation unchanged. If SteamVR was running on the PC during a driver update, restart it once.
+Run **FrameFingerTuning-1.1.3.exe** and select **Upgrade** on the Home tab to update the PC, headset and relay together. Your calibration is preserved. Confirm the headset SteamVR restart when prompted. If PC SteamVR was running during the update, restart it once.
 
 ## Finger tracking and sync
 
@@ -120,13 +117,13 @@ The app uses the available OpenVR interfaces and checks the live controller inpu
 
 ## Verify a GitHub Actions build
 
-Open a successful [Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain) on `main`. Sign in to GitHub, download **FrameFingerTuning-Windows-x64** under **Artifacts** and extract the ZIP. The [workflow](.github/workflows/build.yml) builds the headset archive on Linux ARM64, checks its digest on Windows, and tests the single-file installer. Pull requests run tests without creating attestations.
+Open a successful [Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Av1.1.3) for `v1.1.3`. Sign in to GitHub, download **FrameFingerTuning-Windows-x64** under **Artifacts** and extract the ZIP. The [workflow](.github/workflows/build.yml) builds the headset archive on Linux ARM64, checks its digest on Windows, and tests the single-file installer. Pull requests run tests without creating attestations.
 
 Compare the EXE hash with the run summary and the included SHA-256 file. With [GitHub CLI](https://cli.github.com/) installed and signed in, run these commands in the extracted folder. Adjust the filename for other versions. Check the reported source commit against the run.
 
 ```powershell
-Get-FileHash .\FrameFingerTuning-1.1.2.exe -Algorithm SHA256
-gh attestation verify .\FrameFingerTuning-1.1.2.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+Get-FileHash .\FrameFingerTuning-1.1.3.exe -Algorithm SHA256
+gh attestation verify .\FrameFingerTuning-1.1.3.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/tags/v1.1.3 --deny-self-hosted-runners
 ```
 
 The **build-provenance** artifact contains the signed verification bundle for both the EXE and the ARM64 archive. You can keep it with the files for later verification.

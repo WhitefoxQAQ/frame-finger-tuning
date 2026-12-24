@@ -15,7 +15,7 @@ import stat
 
 sys.dont_write_bytecode = True
 FRAME_FINGER_PROJECT = 'WhitefoxQAQ/frame-finger-tuning'
-FRAME_FINGER_VERSION = '1.1.3-alpha2'
+FRAME_FINGER_VERSION = '1.1.3'
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--version', action='store_true')

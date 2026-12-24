@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文** · [日本語](README.jp.md)
 
-[下载 Windows x64 单文件版 v1.1.2](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.2/FrameFingerTuning-1.1.2.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [验证构建来源](#验证-github-actions-构建来源)
+[下载 Windows x64 单文件版 v1.1.3](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.3/FrameFingerTuning-1.1.3.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [验证构建来源](#验证-github-actions-构建来源)
 
 [![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)
 
@@ -10,16 +10,13 @@
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。本版基于 [SgZincanya/frame-finger-tuning 的 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) 继续开发。社区独立维护，与 Valve 无隶属关系。Windows 程序未签名。
 
-## 1.1.2 更新
+## 1.1.3 更新
 
-### 手指追踪
-- 扳机和肩键可分别校准死区、满触。开启「死区+满触」后，手指开合使用两路校准值。绿条显示滤波后的输出。
-- 食指和中指按到 20% 时锁定满弯，退到 15% 时释放。平滑范围扩大到 0–200%，新装默认 75%，升级保留原设置。减少轻微动作触发的快速响应。
+- 修复手柄重连后左右手可能识别错误、暂停后短暂重放旧姿势，以及状态刷新时偶发误判掉线的问题。
+- 减少 SteamVR 主线程上的设备查询和文件读写，改善长时间串流后的重连。
+- 增加驱动回调和过期数据诊断。安装时会提示 Bigscreen Beyond Utility 可能存在冲突，不会自动禁用插件。
 
-### 安装与启动
-- 减少头显 SteamVR 启动时的设备查询和等待。检测到安全模式封锁时，确认安装后只尝试恢复本驱动一次。启动验证失败会回滚，执行日志增加超时线索。
-
-运行 **FrameFingerTuning-1.1.2.exe** 升级两端。需要更新头显时，程序会先询问是否安装并重启头显 SteamVR，取消即可停止。若安装时 PC SteamVR 正在运行，请在完成后重启一次。
+运行 **FrameFingerTuning-1.1.3.exe**，在首页选择「一键升级」同时更新两端和转发服务。升级保留原有校准。按提示确认重启头显 SteamVR。若安装时 PC SteamVR 正在运行，请在完成后重启一次。
 
 ## 手指追踪与同步
 
@@ -122,13 +119,13 @@ OpenVR 返回 InvalidHandle 时，安装程序会尝试从头显自带的 SteamV
 
 ## 验证 GitHub Actions 构建来源
 
-打开 `main` 分支上成功的[公开构建](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)，登录 GitHub，在 **Artifacts** 下下载 **FrameFingerTuning-Windows-x64** 并解压。[构建流程](.github/workflows/build.yml)在 Linux ARM64 上编译头显组件，传到 Windows 后校验摘要，再构建和测试单文件安装包。PR 构建不生成来源证明。
+打开 `v1.1.3` 标签下成功的[公开构建](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Av1.1.3)，登录 GitHub，在 **Artifacts** 下下载 **FrameFingerTuning-Windows-x64** 并解压。[构建流程](.github/workflows/build.yml)在 Linux ARM64 上编译头显组件，传到 Windows 后校验摘要，再构建和测试单文件安装包。PR 构建不生成来源证明。
 
 在解压目录运行以下命令，将 EXE 的 SHA-256 与构建摘要及压缩包内的校验文件比对。第二条命令需安装并登录 [GitHub CLI](https://cli.github.com/)。请核对验证结果中的源码提交与构建页面一致。其他版本请替换文件名。
 
 ```powershell
-Get-FileHash .\FrameFingerTuning-1.1.2.exe -Algorithm SHA256
-gh attestation verify .\FrameFingerTuning-1.1.2.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+Get-FileHash .\FrameFingerTuning-1.1.3.exe -Algorithm SHA256
+gh attestation verify .\FrameFingerTuning-1.1.3.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/tags/v1.1.3 --deny-self-hosted-runners
 ```
 
 **build-provenance** 包含 EXE 和 ARM64 压缩包的签名证明，可与文件一起保存，便于日后验证。

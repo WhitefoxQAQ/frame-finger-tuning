@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh.md) · **日本語**
 
-[Windows x64 版 v1.1.2 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.2/FrameFingerTuning-1.1.2.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [ビルドの検証](#github-actions-ビルドの検証)
+[Windows x64 版 v1.1.3 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.3/FrameFingerTuning-1.1.3.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [ビルドの検証](#github-actions-ビルドの検証)
 
 [![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)
 
@@ -10,16 +10,13 @@ Steam Frame 純正コントローラーの静電容量センサーを使い、�
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。[SgZincanya/frame-finger-tuning の 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) をベースに開発した、Valve とは独立したコミュニティプロジェクトです。Windows 実行ファイルは未署名です。
 
-## 1.1.2 の変更点
+## 1.1.3 の変更点
 
-### 指のトラッキング
-- トリガーと肩ボタンの不感帯と最大値を個別に調整できます。「不感帯+最大」をオンにすると、両方の補正値で指の開きを制御します。緑のバーには平滑化後の出力を表示します。
-- トリガーとグリップを 20% まで押し込むと、それぞれ人差し指と中指を曲げ切った状態に固定し、15% まで戻すと解除します。平滑化の範囲は 0～200% で、新規インストール時は 75% です。更新時は設定を引き継ぎます。小さな動きで追従が急に速くなるのを抑えました。
+- 再接続後に左右の手が入れ替わる、一時停止後に古い手の姿勢が一瞬表示される、状態の更新時に切断と誤判定される問題を修正しました。
+- SteamVR のメインスレッドでのデバイス照会とファイルの読み書きを減らし、長時間のストリーミング後も再接続しやすくしました。
+- ドライバーのコールバックと古いパケットの破棄に関する診断情報を追加しました。インストール時に Bigscreen Beyond Utility との競合の可能性をお知らせします。アドオンを自動で無効にすることはありません。
 
-### インストールと起動
-- ヘッドセットの SteamVR 起動時にデバイスの照会と待ち時間を減らしました。セーフモードでブロックされた場合は、インストールの確認後にこのドライバーだけを一度復旧します。起動確認に失敗した場合は元に戻します。実行ログにタイムアウトの調査に役立つ情報を追加しました。
-
-**FrameFingerTuning-1.1.2.exe** で両側を更新します。ヘッドセットの更新前に SteamVR の再起動を確認します。キャンセルすると導入は行いません。PC 側で SteamVR を起動中にドライバーを更新した場合は、一度再起動してください。
+**FrameFingerTuning-1.1.3.exe** を起動し、ホームの「まとめて更新」で PC、ヘッドセット、中継サービスを一緒に更新してください。調整値は引き継がれます。画面の案内に従ってヘッドセット側の SteamVR を再起動してください。更新時に PC 版 SteamVR が起動していた場合は、そちらも再起動してください。
 
 ## 指のトラッキングと同期
 
@@ -120,13 +117,13 @@ OpenVR が InvalidHandle を返した場合、ヘッドセット内の SteamVR �
 
 ## GitHub Actions ビルドの検証
 
-GitHub にログインし、`main` で成功した[公開ビルド](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)を開きます。**Artifacts** の **FrameFingerTuning-Windows-x64** をダウンロードし、ZIP を展開してください。[ワークフロー](.github/workflows/build.yml)は Linux ARM64 でヘッドセット用ファイルを作成し、Windows でハッシュを確認してからインストーラーをビルドし、テストします。PR では証明を発行しません。
+GitHub にログインし、`v1.1.3` タグで成功した[公開ビルド](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Av1.1.3)を開きます。**Artifacts** の **FrameFingerTuning-Windows-x64** をダウンロードし、ZIP を展開してください。[ワークフロー](.github/workflows/build.yml)は Linux ARM64 でヘッドセット用ファイルを作成し、Windows でハッシュを確認してからインストーラーをビルドし、テストします。PR では証明を発行しません。
 
 展開先で次のコマンドを実行し、EXE の SHA-256 を実行結果の概要と同梱のファイルで照合します。2 行目にはログイン済みの [GitHub CLI](https://cli.github.com/) が必要です。表示されたコミットがビルドのものと一致することを確認してください。別のバージョンではファイル名を変更してください。
 
 ```powershell
-Get-FileHash .\FrameFingerTuning-1.1.2.exe -Algorithm SHA256
-gh attestation verify .\FrameFingerTuning-1.1.2.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+Get-FileHash .\FrameFingerTuning-1.1.3.exe -Algorithm SHA256
+gh attestation verify .\FrameFingerTuning-1.1.3.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/tags/v1.1.3 --deny-self-hosted-runners
 ```
 
 **build-provenance** には EXE と ARM64 アーカイブの署名付き証明が含まれています。後で検証できるよう、ファイルと一緒に保存できます。
