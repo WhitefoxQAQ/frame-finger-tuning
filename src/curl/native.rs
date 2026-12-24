@@ -7,15 +7,13 @@ pub fn effective(mode: u32) -> u32 {
     mode & 15
 }
 
-// A quiet electrode can be reporting a valid constant, including zero.
-// Use the runtime's joint estimate only where a mapped finger has no
-// capacitive sample. Never mix estimates into the calibration source.
+// A steady capacitance, even zero, is valid. Only estimate missing fingers.
+// Report the actual native sources, excluding any unresolvable joints.
 pub fn fill_missing(
     target: &mut [Option<f32>; 5],
     mode: u32,
     estimate: impl FnOnce() -> [Option<f32>; 4],
 ) -> u32 {
-    let mode = effective(mode);
     let mut mask = 0;
     for i in 0..4 {
         let enabled = if i < 2 { mode & 3 != 0 } else { mode & 4 != 0 };
@@ -24,10 +22,12 @@ pub fn fill_missing(
         }
     }
     if mask != 0 {
-        let values = estimate();
-        for i in 0..4 {
+        for (i, value) in estimate().into_iter().enumerate() {
             if mask & (1 << i) != 0 {
-                target[i + 1] = values[i];
+                target[i + 1] = value.filter(|v| (0.0..=1.0).contains(v));
+                if target[i + 1].is_none() {
+                    mask &= !(1 << i);
+                }
             }
         }
     }
@@ -77,7 +77,7 @@ mod tests {
     use super::*;
     use crate::{filter::Bone, poses};
     #[test]
-    fn auto_is_per_finger_and_never_replaces_a_valid_zero_or_thumb() {
+    fn caps_first_including_zero_with_independent_fallback() {
         let mut v = [Some(0.3), Some(0.), None, Some(0.6), None];
         assert_eq!(
             fill_missing(&mut v, 13, || [Some(1.), Some(0.7), Some(1.), Some(0.4)]),
@@ -86,12 +86,24 @@ mod tests {
         assert_eq!(v, [Some(0.3), Some(0.), Some(0.7), Some(0.6), Some(0.4)]);
         assert_eq!(fill_missing(&mut v, 13, || panic!()), 0);
         let mut missing = [None; 5];
+        assert_eq!(
+            fill_missing(&mut missing, 13, || [
+                None,
+                Some(f32::NAN),
+                Some(1.1),
+                Some(-0.1)
+            ]),
+            0
+        );
+        assert_eq!(missing, [None; 5]);
         assert_eq!(fill_missing(&mut missing, 8, || panic!()), 0);
         assert_eq!(
             fill_missing(&mut missing, 1, || [Some(0.4), None, Some(0.8), Some(0.9)]),
-            3
+            1
         );
         assert_eq!(missing, [None, Some(0.4), None, None, None]);
+        assert_eq!(fill_missing(&mut missing, 4, || [Some(1.); 4]), 12);
+        assert_eq!(missing, [None, Some(0.4), None, Some(1.), Some(1.)]);
         for mode in [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14] {
             assert_eq!(effective(mode | 16), mode);
         }

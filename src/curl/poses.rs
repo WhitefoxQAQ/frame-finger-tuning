@@ -7,7 +7,7 @@ pub fn value(c: f32, press: f32, hybrid: bool) -> f32 {
         c
     }
 }
-/// Apply only the available capacitive channels. Leave wrist and all button inputs alone.
+/// Apply only the selected curl values. Leave wrist and all button inputs alone.
 pub fn pose(out: &mut Hand, open: &Hand, fist: &Hand, values: [Option<f32>; 5]) {
     for (i, c) in values.into_iter().enumerate() {
         let Some(v) = c.filter(|v| (0.0..=1.0).contains(v)) else {

@@ -1,30 +1,39 @@
 # Frame Finger Tuning
 
-**Linux x64 test branch** · [Download and setup](docs/linux-port.md) · [GitHub Actions builds](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Alinux)
+**Linux x64 1.1.2 test branch** · [Download and setup](docs/linux-port.md) · [GitHub Actions builds](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Alinux)
 
 **English** · [简体中文](README.zh.md) · [日本語](README.jp.md)
 
-[Download v1.1.0 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [Verify a build](#verify-a-github-actions-build)
+[Download v1.1.2 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.2/FrameFingerTuning-1.1.2.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [Verify a build](#verify-a-github-actions-build)
 
-[![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)
+[![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=linux)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Alinux)
 
 Frame Finger Tuning turns capacitive input from the standard Steam Frame controllers into continuous finger curl. Calibrate all ten fingers inside the headset, then use the same hand poses in supported PCVR games over Steam Link. You can also use the headset on its own.
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction). This edition builds on [SgZincanya/frame-finger-tuning at 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d). Independent community software, unaffiliated with Valve. The Windows executable is unsigned.
 
-## What changed in 1.1.0
+## What changed in 1.1.2
 
-Run **FrameFingerTuning-1.1.0.exe** to update both devices. The app asks before installing and restarting SteamVR on the headset. Cancel to leave the installation unchanged. If SteamVR was running on the PC during a driver update, restart it once.
+### Finger tracking
+- The trigger and bumper now have separate deadzones and full-touch settings. Turn on **Deadzone + Max** to use both calibrated values for finger spread. Green bars show filtered output.
+- Trigger and grip travel lock index and middle finger curl at 20% and release it at 15%. Smoothing now ranges from 0% to 200%, with a 75% default for new installs. Upgrades keep your settings. Small movements are less likely to trigger a fast response.
 
-**Finger spread** has a separate scope button. Cycle through **All fingers**, **Four fingers** (thumb excluded) and **Index only**. The deadzone button is independent. The bumper and trigger set the direction. The average curl of the four fingers limits the range to about 91% at half grip and 13% at full grip.
+### Installation and startup
+- Reduced device queries and waits during SteamVR startup on the headset. If safe mode has blocked this driver, confirming installation allows one attempt to re-enable it. Startup verification failures trigger rollback. The activity log now includes more detail about timeouts.
+
+Run **FrameFingerTuning-1.1.2.exe** to update both devices. The app asks before installing and restarting SteamVR on the headset. Cancel to leave the installation unchanged. If SteamVR was running on the PC during a driver update, restart it once.
+
+## Finger tracking and sync
+
+**Finger spread** has a separate scope button. Cycle through **All fingers**, **Four fingers** (thumb excluded) and **Index only**. The **Deadzone + Max** button is independent. The bumper and trigger set the direction. The average curl of the four fingers limits the range to about 91% at half grip and 13% at full grip.
 
 **Background mode** keeps tracking active with the overlay and icon hidden. Choose **Quit app → Background** within five seconds, or use the dashboard close button. Launch again to restore the panel. Confirm **Quit app** to stop tracking.
 
 **Sync and diagnostics** show successful SteamVR submissions per second for each hand separately. The receiver reassembles partial frames and holds the last pose through network gaps of up to 150 ms. A disconnect clears the pose. Use **Activity log → Check add-ons** to see registration, load records and input callback owners. Without a headset login, only the PC is checked.
 
-The index, middle, ring and little fingers each use capacitive readings when available and fall back to SteamVR curl if no sample exists. A steady reading or a zero is still valid. The thumb keeps its own controls. Only sensor samples feed the blue meters and calibration.
+Each of the four fingers uses capacitive input first. Calibration and separation precede smoothing. Only fingers without a sample fall back to SteamVR curl. Zero and steady readings are valid. Thumb tracking is unchanged. Blue shows Valve-normalized readings before local calibration.
 
-If the trigger reads above zero at rest, enable correction, set the index deadzone and switch on **Deadzone** next to **Finger spread**. This optional setting subtracts the index deadzone from both surfaces before calculating spread.
+In **Fine tuning**, select **Auto** and use **Learn** with your finger lifted, then tap **Max** for each pad and touch only that surface. The green bars show filtered trigger and bumper values after calibration. The header shows final index curl. Enable correction and **Deadzone + Max** next to **Finger spread** to use the calibrated ratio instead of the original ratio.
 
 The PC app checks GitHub for stable releases on launch and offers a download link. Use **Check version** and **Activity log** to review input and plugin diagnostics. A loaded driver alone does not prove a conflict.
 
@@ -50,7 +59,7 @@ The [headset driver](src/curl/relay.rs) now sends fresh hand poses to the paired
 
 If OpenVR returns InvalidHandle, the installer tries the headset’s local SteamVR pose file.
 
-The **Smoothing** slider controls filtering and rebound suppression for every mapped finger on both hands. Start at 40%. Move right to reduce rebound on release, or left for faster regrips. At 0% both filters are bypassed. Raw meters and calibration samples remain unfiltered.
+The **Smoothing** slider controls filtering and rebound suppression for every mapped finger on both hands. Start at 75%. Move right to reduce rebound on release, or left for faster regrips. At 0% both filters are bypassed. Raw meters and calibration samples remain unfiltered.
 
 Setup works with sleeping controllers and an open dashboard.
 
@@ -58,13 +67,15 @@ The installer reuses valid hand poses. If OpenVR cannot supply all four poses, i
 
 If the wait persists, select **Check version** on the PC, then copy the **Activity log**. The latest retry shows the OpenVR interface, affected hand and pose, error code and elapsed time.
 
+**Press stabilization** applies to mapped index and middle fingers. At 20% trigger or grip travel, the corresponding curl target locks at 100%. It releases at 15% or below. Smoothing applies both ways. Button input, blue bars and spread direction stay independent.
+
 ## Finger smoothing
 
 Tap or drag **Smoothing** at the bottom of Quick calibration or Fine tuning. The setting applies to both hands and saves on release.
 
 - **0%** bypasses smoothing. Calibration and finger separation still apply. Blue bars show raw readings.
-- **40%** is the default. The filter reduces jitter at rest and responds faster during movement.
-- **100%** smooths the most and responds more slowly. Move left for less lag.
+- **75%** is the default for new installations. Slow movements stay smooth. Sustained fast motion gradually increases responsiveness. Upgrades keep your setting.
+- **200%** smooths the most and responds more slowly. Move left for less lag.
 
 The headset filters each mapped finger and thumb position before generating the skeleton. Calibration samples, native fingers and the PC relay’s 100 Hz interpolation are unchanged. The [Rust implementation](src/curl/smoothing.rs) uses the One Euro approach inspired by [Roy Controller Finger Smoother](https://github.com/ShigemoriYuuya/roy-controller-finger-smoother/tree/6a57896f0f09611c76be835c1b159e6c5fd28917).
 
@@ -116,8 +127,8 @@ Open a successful [Public build](https://github.com/WhitefoxQAQ/frame-finger-tun
 Compare the EXE hash with the run summary and the included SHA-256 file. With [GitHub CLI](https://cli.github.com/) installed and signed in, run these commands in the extracted folder. Adjust the filename for other versions. Check the reported source commit against the run.
 
 ```powershell
-Get-FileHash .\FrameFingerTuning-1.1.0.exe -Algorithm SHA256
-gh attestation verify .\FrameFingerTuning-1.1.0.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+Get-FileHash .\FrameFingerTuning-1.1.2.exe -Algorithm SHA256
+gh attestation verify .\FrameFingerTuning-1.1.2.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
 The **build-provenance** artifact contains the signed verification bundle for both the EXE and the ARM64 archive. You can keep it with the files for later verification.

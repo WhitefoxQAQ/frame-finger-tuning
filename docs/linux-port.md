@@ -1,6 +1,12 @@
-# Linux x64 testing
+# Linux x64 testing · 1.1.2
 
 This branch builds on [SpeedyGwen’s Linux port in PR #15](https://github.com/WhitefoxQAQ/frame-finger-tuning/pull/15). The desktop app, sync receiver and SteamVR driver run on a Linux x86-64 PC. Windows and Linux embed the same Steam Frame ARM64 archive from each build.
+
+## Updating to 1.1.2
+
+Download the latest successful build from the Linux branch and run the new executable. Use **Upgrade** to update both the headset and PC. Calibration and existing smoothing settings are retained. Confirm the headset SteamVR restart after saving your game. If SteamVR blocked this driver, the installer attempts to restore just this driver once and checks that the panel and driver keep updating. A failed startup check triggers rollback.
+
+In **Fine tuning**, the trigger and bumper each have a deadzone and a full-touch threshold. Enable **Deadzone + Max** for calibrated spread. Trigger and grip travel lock the corresponding finger at full curl at 20% and release it at 15%. Smoothing now spans 0–200%, starting at 75% for new installations.
 
 ## Desktop requirements
 
@@ -30,4 +36,4 @@ The separate sync pairing file `peer.bin` uses owner-only permissions (0600) in 
 
 Use Rust 1.100.0, a C/C++ toolchain, pkg-config, X11, Wayland, EGL and OpenGL development libraries. Download the `headset-arm64` artifact from the same commit, or build it with `scripts/build-headset.sh` on Linux ARM64. Run `sh scripts/build-linux.sh /path/to/FrameFingerTuning-ARM64.tar.gz`. The executable is `build/linux/target/release/FrameFingerTuning`. Its `--check` output should match the size and SHA-256 of the supplied archive.
 
-The public workflow tests a disposable keyring and renders a sample SSH confirmation dialog under Xvfb. Hardware checks still require SteamVR and a headset. Please report the distribution, desktop session, and whether the problem occurs during setup, automatic connection or tracking.
+The public workflow tests a disposable keyring and renders the SSH and SteamVR recovery prompts in English, Chinese and Japanese under Xvfb. Hardware checks still require SteamVR and a headset. Please report the distribution, desktop session, and whether the problem occurs during setup, automatic connection or tracking.

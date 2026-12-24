@@ -2,7 +2,7 @@ const auto tr=[&](const char* zh,const char* en){return std::string(chinese?zh:e
 if(!onlyMeters){
     guide::action(cr,buttons,702,26,24,230,60,tr(cj("返回快速校准","簡単設定に戻る"),"Quick setup"));
     guide::fit(cr,288,67,555,36,tr(cj("无名指与小指 · 分指校准","薬指と小指の連動を調整"),"Ring & pinky calibration"));
-    guide::action(cr,buttons,708,866,24,308,60,curlMode==13?tr(cj("五指纯电容 · 已开","全指の静電容量検出 · オン"),"All capacitive · On"):tr(cj("开启五指纯电容","全指の静電容量検出をオン"),"Enable all capacitive"),curlMode==13?2:0);
+    guide::action(cr,buttons,708,866,24,308,60,curlMode==13?tr(cj("五指映射 · 已开","全指のマッピング · オン"),"All fingers · On"):tr(cj("开启五指映射","全指のマッピングをオン"),"Map all fingers"),curlMode==13?2:0);
     guide::box(cr,26,108,1148,123,18,.09,.145,.19);
     guide::fit(cr,52,155,1094,26,tr(cj("先完成张手和握紧校准。仍有跟动时，再做以下两步。","まず指を開いてから握る調整を行い、まだ連動する場合だけ次の 2 手順を行います。"),"Finish open hand and grip first. Try these steps if the fingers still move together."));
     guide::fit(cr,52,200,1094,22,tr(cj("无名指稍靠上，小指稍靠下。轻贴到位即可，不要用力挤压。可单手或双手进行。","薬指は少し上、小指は少し下に置き、軽く触れます。片手でも両手でも測定できます。"),"Ring slightly higher, pinky lower. Touch without squeezing. Use one or both hands."),.65,.85,.89);
@@ -15,9 +15,9 @@ if(!onlyMeters){
         guide::action(cr,buttons,703+i,x+25,411,514,63,i?tr(cj("采集小指","小指を測定"),"Measure pinky"):tr(cj("采集无名指","薬指を測定"),"Measure ring"),second==bool(i)?1:0);
     }
     if(notifying)guide::banner(cr,localized(message),guide::problem(localized(message)),877);
-    else if(!(effectiveMode()&4))guide::banner(cr,tr(cj("当前使用原生手骨。点右上角开启五指纯电容。","標準の手を使用中です。右上で全指の静電容量検出をオンにしてください。"),"Native fingers. Enable capacitive tracking at the top right."),true,877);
+    else if(!(effectiveMode()&4))guide::banner(cr,tr(cj("当前使用原生手骨。点右上角开启五指映射。","標準の手を使用中です。右上で全指のマッピングをオンにしてください。"),"Native fingers. Enable finger mapping at the top right."),true,877);
     else if(!profile.requested||!betaStatus.on)guide::banner(cr,tr(cj("请返回快速校准，开启补偿并唤醒手柄。","簡単設定で補正をオンにし、コントローラーを起動してください。"),"Enable correction in Quick setup and wake controllers."),true,877);
-    else guide::banner(cr,tr(cj("蓝条是原始电容，绿条是输出。单弯时观察另一指的绿条是否接近零。","青は静電容量の生値、緑は出力です。離した指の緑のバーがゼロに近いか確認してください。"),"Blue is raw capacitance. Green is output. Check the resting finger stays near zero."),false,877);
+    else guide::banner(cr,tr(cj("蓝条是电容，绿条是实际输出。分指校准只在使用电容时生效。","青は静電容量、緑は出力。連動補正は静電容量入力のみに適用します。"),"Blue shows capacitance, green shows output. Separation applies to capacitive input only."),false,877);
     guide::action(cr,buttons,705,26,968,370,63,tr(cj("应用 25% 死区预设","不感帯を 25% に設定"),"Apply 25% deadzone"),pairCfg[0].mode==1&&pairCfg[1].mode==1&&separation::isPreset(profile,0)&&separation::isPreset(profile,1)?2:0);
     guide::action(cr,buttons,706,415,968,370,63,tr(cj("使用已测结果","測定結果を使用"),"Use measurements"),pairCfg[0].mode==2||pairCfg[1].mode==2?2:0);
     guide::action(cr,buttons,707,804,968,370,63,tr(cj("关闭分指修正","連動補正をオフ"),"Turn separation off"),!pairCfg[0].mode&&!pairCfg[1].mode?2:0);

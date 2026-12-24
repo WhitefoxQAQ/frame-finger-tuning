@@ -84,9 +84,13 @@ unsafe fn side(props: P, c: u64) -> Option<usize> {
     }
 }
 #[allow(dead_code)] // Headset only
-pub(super) unsafe fn candidates(props: P) -> [u64; 2] {
+pub(super) unsafe fn candidates(props: P, connected: u64) -> [u64; 2] {
     let mut roles = [0; 2];
-    for id in 1..64 {
+    // Never ask SteamVR for containers or properties of absent devices.
+    let mut pending = connected & !1;
+    while pending != 0 {
+        let id = pending.trailing_zeros();
+        pending &= pending - 1;
         let c = (table::<Props>(props).container)(props, id);
         if let Some(hand) = side(props, c) {
             roles[hand] |= 1u64 << id;
@@ -149,7 +153,12 @@ mod tests {
         unsafe {
             assert_eq!(ids(p), [2, 3]);
             // The headset must also see later devices with the same role.
-            assert_eq!(candidates(p), [(1 << 2) | (1 << 5), (1 << 3) | (1 << 4)]);
+            assert_eq!(candidates(std::ptr::null_mut(), 1), [0, 0]);
+            assert_eq!(candidates(p, (1 << 3) | (1 << 5)), [1 << 5, 1 << 3]);
+            assert_eq!(
+                candidates(p, u64::MAX),
+                [(1 << 2) | (1 << 5), (1 << 3) | (1 << 4)]
+            );
             assert_eq!(side(p, 1), None);
             assert_eq!(side(p, 4), Some(1));
             assert_eq!(side(p, 5), Some(0));

@@ -33,6 +33,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 pub enum Event {
     Step(&'static str),
     Version(String, bool),
+    Runtime(String, String),
     Detail(String),
     Owner(String),
     Candidate(String),
@@ -42,6 +43,7 @@ pub enum Event {
     },
     Restart {
         streaming: bool,
+        blocked: bool,
         decision: Sender<bool>,
     },
     Done(Result<&'static str>),
@@ -60,6 +62,16 @@ fn diagnostic(line: &[u8]) -> Option<String> {
     let task = match key {
         "wait-steam" => "Waiting for SteamVR service",
         "wait-remove" => "Waiting for driver removal",
+        "blocked" => "SteamVR safe mode blocked frame_finger_correction",
+        "unblock" => "Re-enable this headset driver only",
+        "restore-block" => "Restore previous driver block",
+        "wait-stable" => "Checking driver and app heartbeats for 12 seconds",
+        "past-watchdog" => "Previous SteamVR watchdog timeout in frame_finger_correction",
+        "slow-devices" => "Slow SteamVR device update",
+        "slow-routing" => "Slow controller routing",
+        "slow-owners" => "Slow plugin check",
+        "slow-meters" => "Slow meter update",
+        "slow-inputs" => "Slow input update",
         "wait-panel" => "Waiting for app heartbeat",
         "wait-status" => "Waiting for fresh driver status",
         "wait-link" => "Waiting for skeleton hook",
@@ -142,6 +154,9 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         "adddriver" => "vrpathreg adddriver frame_finger_correction",
         "find-audit" => "vrpathreg finddriver frame_scalar_audit",
         "find-driver" => "vrpathreg finddriver frame_finger_correction",
+        "dash-init" => "Dashboard VR_Init (EVRInitError)",
+        "dash-apps" => "Dashboard IVRApplications unavailable",
+        "dash-manifest" => "Dashboard manifest (EVRApplicationError)",
         "dashboard-register" => "dashboard register",
         "dashboard-unregister" => "dashboard unregister",
         "dashboard-enable" => "dashboard enable",
@@ -175,7 +190,7 @@ fn diagnostic(line: &[u8]) -> Option<String> {
     if parts.next().is_some()
         || !(-255..=if matches!(key, "ref-retry" | "ref-age") {
             999999
-        } else if key.starts_with("ref-") {
+        } else if key.starts_with("ref-") || key.starts_with("dash-") {
             9999
         } else {
             255
@@ -205,6 +220,7 @@ fn diagnostic(line: &[u8]) -> Option<String> {
                 | "cleanup"
                 | "dashboard"
                 | "restore"
+                | "safe-mode"
                 | "verify"
                 | "restart"
                 | "start"
@@ -221,14 +237,14 @@ fn diagnostic(line: &[u8]) -> Option<String> {
             return None;
         }
         let names = ["index", "middle", "ring", "pinky"];
-        let fallback = names
+        let native = names
             .into_iter()
             .enumerate()
             .filter(|(j, _)| code & (1 << j) != 0)
             .map(|(_, n)| n)
             .collect::<Vec<_>>()
             .join(",");
-        return Some(format!("Frame · {task} native fallback=[{fallback}]"));
+        return Some(format!("Frame · {task} native curl=[{native}]"));
     }
     if key.starts_with("bind-") {
         if !(1..=64).contains(&code) || !(1..=64).contains(&ms) {
@@ -296,7 +312,7 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         });
     }
     if key == "smoothing" {
-        return (0..=100)
+        return (0..=200)
             .contains(&code)
             .then(|| format!("Frame · {task} [{code}%]"));
     }
@@ -577,10 +593,23 @@ impl Connection {
         };
         let data = self.request(cmd, body).await?;
         let info: serde_json::Value = serde_json::from_slice(&data).map_err(|_| REMOTE)?;
+        // Show the runtime even if setup failed and the installation rolled back.
+        if let Some(runtime) = info.get("runtime") {
+            let _ = self.tx.send(Event::Runtime(
+                runtime_field(&runtime["steamvr"]),
+                runtime_field(&runtime["steamos"]),
+            ));
+        }
         if let Some(drivers) = info.get("drivers") {
             driver_info::report("Frame", drivers, &self.tx);
         }
         if let Some(code) = info["error"].as_str() {
+            if matches!(code, "dashboard" | "verify") {
+                step(
+                    &self.tx,
+                    "电脑和头显的 SteamVR 需分别更新。若仍有问题，请复制执行日志反馈。",
+                );
+            }
             return Err(problem(code));
         }
         if op == "inspect" {
@@ -596,12 +625,25 @@ impl Connection {
         Ok(info)
     }
 }
+fn numeric_part(x: &str) -> bool {
+    !x.is_empty() && x.len() <= 3 && x.bytes().all(|b| b.is_ascii_digit())
+}
+fn dotted(v: &str) -> bool {
+    v.split('.').count() == 3 && v.split('.').all(numeric_part)
+}
+fn runtime_field(value: &serde_json::Value) -> String {
+    value
+        .as_str()
+        .filter(|v| dotted(v))
+        .unwrap_or("unknown")
+        .to_owned()
+}
 fn valid_version(v: &serde_json::Value) -> Option<&str> {
     let n = v["version"].as_str()?;
     (matches!(n, "unknown" | "none")
-        || (n.split('.').count() == 3
-            && n.split('.')
-                .all(|x| !x.is_empty() && x.len() <= 3 && x.bytes().all(|b| b.is_ascii_digit()))))
+        || dotted(n)
+        || n.split_once("-pre-")
+            .is_some_and(|(base, serial)| dotted(base) && numeric_part(serial)))
     .then_some(n)
 }
 fn report(tx: &Sender<Event>, v: &serde_json::Value) {
@@ -615,7 +657,12 @@ fn problem(code: &str) -> &'static str {
         "device" => "请确认所选设备是 Steam Frame。",
         "busy" => "头显调校面板仍在运行，请退出后重试。",
         "start" => "无法启动头显 SteamVR，请在头显上启动后重试。",
-        "restart" | "verify" | "dashboard" => "头显启动验证失败，请查看执行日志中的恢复结果。",
+        "dashboard" => {
+            "头显面板注册或启用失败。请在头显上更新 SteamOS 和 SteamVR，重启头显后重试。"
+        }
+        "safe-mode" => "头显 SteamVR 仍在阻止本驱动。请检查执行日志，暂勿重复安装。",
+        "verify" => "头显启动验证超时。请在头显上更新 SteamOS 和 SteamVR，重启头显后重试。",
+        "restart" => "头显 SteamVR 重启失败。请重启头显后重试。",
         "path" => "插件路径含链接或其他应用文件，已停止清理。",
         "registry" => "无法读取或更新头显驱动注册，请检查 OpenVR 配置。",
         "cleanup" => "旧面板注销失败，请重启头显 SteamVR 后再试。",
@@ -783,6 +830,7 @@ fn confirm_install(
     installing: bool,
     current: bool,
     streaming: bool,
+    blocked: bool,
     tx: &Sender<Event>,
 ) -> Result<bool> {
     if !installing || current {
@@ -791,6 +839,7 @@ fn confirm_install(
     let (decision, answer) = std::sync::mpsc::channel();
     tx.send(Event::Restart {
         streaming,
+        blocked,
         decision,
     })
     .map_err(|_| CANCELLED)?;
@@ -848,8 +897,20 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     } else {
         PENDING
     };
+    if before["blocked"] == true && installing {
+        step(
+            tx,
+            "检测到 SteamVR 安全模式封锁。确认安装后仅尝试恢复本驱动。",
+        );
+    }
     let skip_head = installing && before["current"] == true;
-    let mut approved = confirm_install(installing, skip_head, before["stream"] == true, tx)?;
+    let mut approved = confirm_install(
+        installing,
+        skip_head,
+        before["stream"] == true,
+        before["blocked"] == true,
+        tx,
+    )?;
     if typed && login.save && action != "uninstall" {
         match credentials::save(&name, USER, &connection.fingerprint, &login.pw) {
             Ok(()) => step(tx, "凭据已保存到当前账户。"),
@@ -864,7 +925,9 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     }
     drop(login);
     if action == "query" {
-        return Ok(if before["repair"] == true {
+        return Ok(if before["blocked"] == true {
+            "头显 SteamVR 已阻止本驱动。点击安装或升级可尝试恢复。"
+        } else if before["repair"] == true {
             "发现旧版或残留文件，请点击安装按钮以清理并重装。"
         } else if before["version"] == "none" {
             "头显未安装，可直接点击一键安装。"
@@ -1084,22 +1147,24 @@ mod tests {
     #[test]
     fn restart_is_opt_in_only_for_a_real_headset_install() {
         let (tx, rx) = std::sync::mpsc::channel();
-        assert_eq!(confirm_install(false, false, true, &tx), Ok(false));
-        assert_eq!(confirm_install(true, true, true, &tx), Ok(false));
+        assert_eq!(confirm_install(false, false, true, false, &tx), Ok(false));
+        assert_eq!(confirm_install(true, true, true, false, &tx), Ok(false));
         assert!(rx.try_recv().is_err());
         for active in [false, true] {
             for reply in [None, Some(false), Some(true)] {
                 let worker = tx.clone();
                 let join =
-                    std::thread::spawn(move || confirm_install(true, false, active, &worker));
+                    std::thread::spawn(move || confirm_install(true, false, active, true, &worker));
                 let Event::Restart {
                     streaming,
+                    blocked,
                     decision,
                 } = rx.recv().unwrap()
                 else {
                     panic!()
                 };
                 assert_eq!(active, streaming);
+                assert!(blocked);
                 if let Some(v) = reply {
                     decision.send(v).unwrap();
                 }
@@ -1114,6 +1179,31 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn safe_mode_logs_are_specific() {
+        assert!(diagnostic(b"FFT1 wait-stable 0 1000 ok")
+            .unwrap()
+            .contains("12 seconds"));
+        assert!(diagnostic(b"FFT1 blocked 1 0 failed")
+            .unwrap()
+            .contains("safe mode"));
+        assert!(diagnostic(b"FFT1 past-watchdog 0 11320 ok")
+            .unwrap()
+            .contains("11320"));
+        assert!(diagnostic(b"FFT1 slow-routing 0 180 ok").is_some());
+        assert!(diagnostic(b"FFT1 manager 1 0 safe-mode").is_some());
+        assert_ne!(problem("safe-mode"), problem("verify"));
+    }
+    #[test]
+    fn smoothing_range_in_diagnostics() {
+        for percent in [0, 75, 100, 101, 200] {
+            let line = format!("FFT1 smoothing {percent} 0 ok");
+            assert!(diagnostic(line.as_bytes())
+                .unwrap()
+                .ends_with(&format!("[{percent}%]")));
+        }
+        assert!(diagnostic(b"FFT1 smoothing 201 0 ok").is_none());
     }
     #[test]
     fn logs_ignore_untrusted_output_and_handle_split_lines() {
@@ -1231,6 +1321,24 @@ mod tests {
             "https://partner.steamgames.com/doc/steamhardware/steamframe/setup"
         );
         assert_eq!(USER, "steamos");
+    }
+    #[test]
+    fn runtime_diagnostics_are_bounded_and_distinct() {
+        assert_eq!(runtime_field(&serde_json::json!("2.19.7")), "2.19.7");
+        for bad in ["2.19.7 private", "2.19.7-pre-2", "2.19.7.1", "foo", "1..1"] {
+            assert_eq!(runtime_field(&serde_json::json!(bad)), "unknown");
+        }
+        assert!(diagnostic(b"FFT1 dash-init 105 0 openvr")
+            .unwrap()
+            .contains("EVRInitError"));
+        assert!(diagnostic(b"FFT1 dash-apps 3 0 openvr")
+            .unwrap()
+            .contains("IVRApplications"));
+        assert!(diagnostic(b"FFT1 dash-init 105 0 openvr private").is_none());
+        for code in ["dashboard", "verify"] {
+            assert!(problem(code).contains("SteamOS"));
+        }
+        assert_ne!(problem("dashboard"), problem("install"));
     }
     #[test]
     fn valid_versions() {

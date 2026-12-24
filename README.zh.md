@@ -1,22 +1,31 @@
 # Frame 指尖调校
 
-**Linux x64 测试分支** · [安装指南](docs/linux-port.md) · [GitHub Actions 构建](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Alinux)
+**Linux x64 1.1.2 测试分支** · [安装指南](docs/linux-port.md) · [GitHub Actions 构建](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Alinux)
 
 [English](README.md) · **简体中文** · [日本語](README.jp.md)
 
-[下载 Windows x64 单文件版 v1.1.0](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [验证构建来源](#验证-github-actions-构建来源)
+[下载 Windows x64 单文件版 v1.1.2](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.2/FrameFingerTuning-1.1.2.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [验证构建来源](#验证-github-actions-构建来源)
 
-[![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)
+[![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=linux)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Alinux)
 
 通过 Steam Frame 原装手柄的电容信号控制十指连续弯曲。你可以在头显里校准，用于一体机游戏，也可以通过 Steam Link 将手骨同步到支持骨骼输入的 PCVR 游戏。
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。本版基于 [SgZincanya/frame-finger-tuning 的 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) 继续开发。社区独立维护，与 Valve 无隶属关系。Windows 程序未签名。
 
-## 1.1.0 更新
+## 1.1.2 更新
 
-运行 **FrameFingerTuning-1.1.0.exe** 升级两端。需要更新头显时，程序会先询问是否安装并重启头显 SteamVR，取消即可停止。若安装时 PC SteamVR 正在运行，请在完成后重启一次。
+### 手指追踪
+- 扳机和肩键可分别校准死区、满触。开启「死区+满触」后，手指开合使用两路校准值。绿条显示滤波后的输出。
+- 食指和中指按到 20% 时锁定满弯，退到 15% 时释放。平滑范围扩大到 0–200%，新装默认 75%，升级保留原设置。减少轻微动作触发的快速响应。
 
-**手指开合**　滑块右侧的范围按钮依次切换「全指」「四指」「仅食指」。全指包含拇指，四指让拇指独立。最右侧的「食指死区」可以单独开启。肩键和扳机决定方向，握得越紧，开合幅度越小。半握时保留约 91%，握紧时约 13%。设置按手柄的映射状态生效。
+### 安装与启动
+- 减少头显 SteamVR 启动时的设备查询和等待。检测到安全模式封锁时，确认安装后只尝试恢复本驱动一次。启动验证失败会回滚，执行日志增加超时线索。
+
+运行 **FrameFingerTuning-1.1.2.exe** 升级两端。需要更新头显时，程序会先询问是否安装并重启头显 SteamVR，取消即可停止。若安装时 PC SteamVR 正在运行，请在完成后重启一次。
+
+## 手指追踪与同步
+
+**手指开合**　滑块右侧的范围按钮依次切换「全指」「四指」「仅食指」。全指包含拇指，四指让拇指独立。最右侧的「死区+满触」可以单独开启。肩键和扳机决定方向，握得越紧，开合幅度越小。半握时保留约 91%，握紧时约 13%。设置按手柄的映射状态生效。
 
 ![握拳时的开合曲线](docs/grip-response-zh.png)
 
@@ -24,9 +33,9 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 
 **同步与诊断**　首页的左右手 Hz 分别统计电脑端成功提交给 SteamVR 的次数。缺少统计时显示横线。网络分段到达时会先拼成完整手骨帧，短暂中断最多保留 150 毫秒，明确断开后停止。进入「执行日志 → 重新检查插件」查看注册、加载与实际回调信息。没有头显凭据时只检查电脑。
 
-四指现在逐指自动选择输入。优先使用电容，缺少样本时临时采用 SteamVR 原生手骨的弯曲量。蓝条和校准只使用真实电容样本，0% 和静止值都有效。拇指仍按原有三分区和末节设置工作。可在电脑端「查询版本 → 执行日志」查看各手的输入来源和插件提示。
+四指弯曲优先使用电容输入。逐指应用校准和分指设置后再平滑输出。只有缺少电容样本的手指会改用 SteamVR 原生弯曲量。0% 和静止读数均有效。拇指追踪方式不变。蓝条是 Valve 已归一化、本项目尚未校准的输入。
 
-「手指开合」右侧的「食指死区」默认关闭。扳机悬空仍有底值时，开启补偿并设置该手的食指死区，再打开此按钮。两个触点先各自扣除死区，再计算开合。详见[输入排查指南](docs/steam-frame-input-101.zh.md)。
+在「精细调节」里，扳机和肩键可以分别校准。切到「动态」并点「学习」，让食指离开感应区。再分别点「满触」，只轻贴对应区域。两行绿条显示各自经过校准和滤波的输出，顶部显示食指最终弯曲量。开启补偿和「手指开合」右侧的「死区+满触」后，开合按两路校准值的比例计算。关闭时沿用未校准的电容比例。详见[输入排查指南](docs/steam-frame-input-101.zh.md)。
 
 打开 PC 窗口会检查 GitHub 的最新正式版，只提示下载。
 
@@ -52,7 +61,7 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 
 OpenVR 返回 InvalidHandle 时，安装程序会尝试从头显自带的 SteamVR 文件恢复参考姿态。
 
-底部的 **手指平滑** 同时控制双手所有映射手指的平滑与防抖。0% 直出，建议从 40% 开始。快速松开后若仍有回弹，可向右调高。如果回握跟手性不足，向左调低。蓝条与校准样本保持原始输入。
+底部的 **手指平滑** 同时控制双手所有映射手指的平滑与防抖。0% 直出，建议从 75% 开始。快速松开后若仍有回弹，可向右调高。如果回握跟手性不足，向左调低。蓝条与校准样本保持原始输入。
 
 安装时手柄可以休眠，仪表板也可以保持打开。
 
@@ -60,13 +69,15 @@ OpenVR 返回 InvalidHandle 时，安装程序会尝试从头显自带的 SteamV
 
 若一直显示等待，请在电脑点 **查询版本**，再复制 **执行日志**。最近一次重试会显示 OpenVR 接口、出错的手和姿态、错误码与耗时。
 
+**按压防抖**　启用食指和中指映射时，扳机和握把分别控制食指和中指。机械行程达到 20% 后，弯曲目标锁定为 100%，回到 15% 或以下解除。进入和退出都经过手指平滑。蓝条、按键输入和开合方向不受锁定影响。
+
 ## 手指平滑
 
 打开头显里的 **快速校准** 或 **精细调节**，在底部点击或拖动「手指平滑」。松开即保存，双手共用。
 
 - **0%** 直接使用校准、分指修正后的输入，关闭手指平滑。要看未经校准的传感器读数，请看蓝条。
-- **40%** 为默认值。手指静止时抑制抖动，快速动作时加快跟随。
-- **100%** 平滑最强，响应也最慢。觉得动作跟手性不足时向左调。
+- **75%** 为新装默认值。轻微动作保持平滑，持续快速握紧或松开时才逐渐加快跟随。升级保留原设置。
+- **200%** 平滑最强，响应也最慢。觉得动作跟手性不足时向左调。
 
 平滑作用于开启映射的手指和拇指空间位置。校准采样、原生输入和 PC 同步的 100 Hz 插值保持不变。算法参考 [Roy Controller Finger Smoother](https://github.com/ShigemoriYuuya/roy-controller-finger-smoother/tree/6a57896f0f09611c76be835c1b159e6c5fd28917) 的 One Euro 思路，在头显端对每指目标量独立滤波，再计算手骨。
 
@@ -118,8 +129,8 @@ OpenVR 返回 InvalidHandle 时，安装程序会尝试从头显自带的 SteamV
 在解压目录运行以下命令，将 EXE 的 SHA-256 与构建摘要及压缩包内的校验文件比对。第二条命令需安装并登录 [GitHub CLI](https://cli.github.com/)。请核对验证结果中的源码提交与构建页面一致。其他版本请替换文件名。
 
 ```powershell
-Get-FileHash .\FrameFingerTuning-1.1.0.exe -Algorithm SHA256
-gh attestation verify .\FrameFingerTuning-1.1.0.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+Get-FileHash .\FrameFingerTuning-1.1.2.exe -Algorithm SHA256
+gh attestation verify .\FrameFingerTuning-1.1.2.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
 **build-provenance** 包含 EXE 和 ARM64 压缩包的签名证明，可与文件一起保存，便于日后验证。

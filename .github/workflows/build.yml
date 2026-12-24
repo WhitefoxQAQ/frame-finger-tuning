@@ -104,8 +104,8 @@ jobs:
         run: |
           $app = Get-Item build/windows/FrameFingerTuning.exe
           $version = $app.VersionInfo.ProductVersion
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid product version' }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v\d+\.\d+\.\d+$' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag/version mismatch' }
+          if ($version -notmatch '^\d+\.\d+\.\d+(-pre-\d+)?$') { throw 'Invalid product version' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v\d+\.\d+\.\d+(-pre-\d+)?$' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag/version mismatch' }
           $name = "FrameFingerTuning-$version"
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item $app.FullName "dist/$name.exe"
@@ -147,15 +147,21 @@ jobs:
           pkg=build/input/FrameFingerTuning-ARM64.tar.gz
           echo "$HEADSET_SHA  $pkg" | sha256sum --strict --check
           FFT_TEST_KEYRING=1 sh scripts/build-linux.sh "$pkg"
-      - name: Render the pairing prompt under Xvfb
+      - name: Render pairing and recovery prompts under Xvfb
         run: |
           set -euo pipefail
           export XDG_DATA_HOME="$RUNNER_TEMP/fft-data" XDG_RUNTIME_DIR="$RUNNER_TEMP/fft-run"
           mkdir -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
           export LIBGL_ALWAYS_SOFTWARE=1
           for lang in en zh ja; do
-            timeout 45 xvfb-run -a build/linux/target/release/FrameFingerTuning --preview "build/trust-$lang.ppm" 0 "$lang" trust
-            test -s "build/trust-$lang.ppm"
+            for dialog in trust recovery; do
+              timeout 45 xvfb-run -a build/linux/target/release/FrameFingerTuning --preview "build/$dialog-$lang.ppm" 0 "$lang" "$dialog"
+              test -s "build/$dialog-$lang.ppm"
+            done
+            if cmp -s "build/trust-$lang.ppm" "build/recovery-$lang.ppm"; then
+              echo "Expected distinct SSH and SteamVR dialogs ($lang)" >&2
+              exit 1
+            fi
           done
       - name: Package Linux executable with Unix permissions
         run: |
