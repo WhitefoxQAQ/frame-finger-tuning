@@ -192,7 +192,8 @@ public:
         auto candidate=std::make_unique<frame_scalar::ReadonlySlotTransaction>(
             reinterpret_cast<uintptr_t*>(table+24),entry,reinterpret_cast<uintptr_t>(&update));
         {
-            std::lock_guard<std::mutex> guard(observationMutex);
+            std::unique_lock<std::mutex> guard(observationMutex,std::try_to_lock);
+            if(!guard)return false;
             if(!observation.start(true,true,session,handles,observationMs()))return false;
         }
         resident.original.store(reinterpret_cast<frame_scalar::ScalarUpdate>(entry),std::memory_order_release);

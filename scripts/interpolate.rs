@@ -152,7 +152,12 @@ impl Queue {
         ))
     }
 }
-pub fn pump(rx: Receiver<(Instant, Packet)>, dst: UdpSocket, root: &Path) -> io::Result<()> {
+pub fn pump(
+    rx: Receiver<(Instant, Packet)>,
+    dst: UdpSocket,
+    root: &Path,
+    timed: bool,
+) -> io::Result<()> {
     // Keep filesystem writes off the 100 Hz output thread.
     thread::scope(|scope| {
         let (tx, updates) = std::sync::mpsc::sync_channel::<String>(1);
@@ -164,13 +169,14 @@ pub fn pump(rx: Receiver<(Instant, Packet)>, dst: UdpSocket, root: &Path) -> io:
                 }
             }
         });
-        run(rx, dst, tx)
+        run(rx, dst, tx, timed)
     })
 }
 fn run(
     rx: Receiver<(Instant, Packet)>,
     dst: UdpSocket,
     updates: std::sync::mpsc::SyncSender<String>,
+    timed: bool,
 ) -> io::Result<()> {
     let mut q = Queue::default();
     let mut timer = Timer(false);
@@ -235,13 +241,13 @@ fn run(
         if let Some((packet, lerped)) =
             output.filter(|(p, _)| p[5] != 0 || reads > 0 && last_flags != 0)
         {
-            dst.send(&packet)?;
+            crate::local_packet::send(&dst, &packet, timed)?;
             mixed += lerped as u32;
             valid += (packet[5] != 0) as u32;
         } else if last_flags != 0 {
             let mut empty = [0u8; 1992];
             empty[..4].copy_from_slice(b"FC01");
-            let _ = dst.send(&empty);
+            let _ = crate::local_packet::send(&dst, &empty, timed);
         }
         let changed = last_flags != flags;
         let was_empty = last_flags == 0;

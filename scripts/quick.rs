@@ -3,6 +3,8 @@
 mod autostart;
 #[path="../src/curl/pc_status.rs"]
 mod pc_status;
+#[path="../src/curl/local_packet.rs"]
+mod local_packet;
 mod credentials;
 mod desktop;
 mod discovery;
@@ -196,6 +198,7 @@ fn relay<R: Read>(r: R) -> io::Result<()> {
         .map_err(|_| io::Error::other("驱动端口无效"))?;
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.connect(("127.0.0.1", port))?;
+    let timed=local_packet::supported(&pc_dir()?);
     let mut frame = [0u8; 1992];
     let mut check = Instant::now();
     let mut status = 255;
@@ -223,7 +226,7 @@ fn relay<R: Read>(r: R) -> io::Result<()> {
                 }
             );
         }
-        socket.send(&frame)?;
+        local_packet::send(&socket,&frame,timed)?;
         if check.elapsed().as_secs() >= 1 {
             check = Instant::now();
             if fs::read_to_string(&p).unwrap_or_default().trim() != port.to_string() {

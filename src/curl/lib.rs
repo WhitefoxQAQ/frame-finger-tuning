@@ -289,10 +289,6 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
         return;
     }
     let dest = std::slice::from_raw_parts_mut(out, 82);
-    if ms() >= LOAD_THUMB.load(Relaxed) {
-        LOAD_THUMB.store(ms() + 80, Relaxed);
-        apply_pad_settings(SELECTED.get());
-    }
     dest.fill(-1);
     if REF.get().is_none() {
         return;
@@ -420,7 +416,9 @@ fn apply_pad_settings(ids: [u32; 2]) {
         channels::framecurl_window(*id, 0, cfg[side].0, cfg[side].1);
     }
 }
-static LOAD_THUMB: AtomicU64 = AtomicU64::new(0);
+// A single latest-value mailbox. Never pass OpenVR pointers to the worker.
+type RouteSnapshot = (Instant, u64, [u64; 2], bool);
+static ROUTE_SNAPSHOT: Mutex<Option<RouteSnapshot>> = Mutex::new(None);
 static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
 unsafe fn table<'a, T>(p: P) -> &'a T {
     &**p.cast::<*const T>()
@@ -441,12 +439,41 @@ pub unsafe extern "C" fn framecurl_frame() {
     if p.is_null() {
         return;
     }
+    let devices = connected(ms());
+    let roles = controller::candidates(p, devices);
+    let active = API.load(Acquire) as *const Input005;
+    let linked = !active.is_null()
+        && (*active).update_skeleton.load(Acquire) == smooth as *const () as usize;
+    if let Ok(mut slot) = ROUTE_SNAPSHOT.try_lock() {
+        *slot = Some((now, devices, roles, linked));
+    }
+}
+
+// Only called by the provider's joined I/O thread. The SteamVR callback
+// continues to expire device/consent leases independently of this worker.
+#[cfg_attr(not(test), no_mangle)]
+pub extern "C" fn framecurl_maintenance() {
+    if PROPS.load(Acquire) == 0 {
+        return;
+    }
+    let snapshot = ROUTE_SNAPSHOT
+        .try_lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    let Some((observed, devices, roles, linked)) = snapshot else {
+        if REF.get().is_some() {
+            apply_pad_settings(SELECTED.get());
+        }
+        return;
+    };
+    if observed.elapsed().as_millis() > 650 {
+        return;
+    }
     #[cfg(target_os = "linux")]
     relay::refresh();
     let t = ms();
-    let devices = connected(t);
+    let devices = devices & connected(t);
     let bound = bindings(t);
-    let roles = controller::candidates(p, devices);
     let previous = SELECTED.get();
     let samples = SEEN.each_ref().map(|n| n.swap(0, Relaxed));
     let mut recent = 0u64;
@@ -487,9 +514,6 @@ pub unsafe extern "C" fn framecurl_frame() {
     MODE.store(mode, Release);
     let cnt = COUNTS.each_ref().map(|v| v.load(Relaxed));
     let peak = LARGEST.each_ref().map(|v| v.load(Relaxed));
-    let active = API.load(Acquire) as *const Input005;
-    let linked = !active.is_null()
-        && (*active).update_skeleton.load(Acquire) == smooth as *const () as usize;
     let (hands, scalar_hands) = routes(ids, mode);
     let live = hands != 0;
     let caps = ids.map(channels::status);
@@ -839,6 +863,9 @@ pub unsafe extern "C" fn framecurl_init(ctx: P) -> i32 {
 }
 #[cfg_attr(not(test), no_mangle)]
 pub unsafe extern "C" fn framecurl_cleanup() {
+    if let Ok(mut slot) = ROUTE_SNAPSHOT.try_lock() {
+        *slot = None;
+    }
     MODE.store(0, Release);
     PROPS.store(0, Release);
     SELECTED.replace([NONE; 2]);

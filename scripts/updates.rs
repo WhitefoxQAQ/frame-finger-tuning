@@ -24,7 +24,9 @@ fn release(data: &[u8], local: &str) -> Result<Option<String>, ()> {
     }
     let tag = v["tag_name"].as_str().ok_or(())?;
     let current = local
-        .strip_suffix("-alpha")
+        .split_once("-alpha")
+        .filter(|(_, n)| n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
+        .map(|(base, _)| base)
         .or_else(|| local.split_once("-pre-").map(|(base, _)| base))
         .unwrap_or(local);
     let published = version(tag).ok_or(())?;
@@ -107,6 +109,10 @@ mod tests {
             Some("1.1.1")
         );
         assert_eq!(release(same, "1.1.3-alpha").unwrap(), None);
+        assert_eq!(
+            release(same, "1.1.1-alpha2").unwrap().as_deref(),
+            Some("1.1.1")
+        );
     }
     #[test]
     #[ignore = "Requires access to the public GitHub Releases API"]

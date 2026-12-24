@@ -2,7 +2,7 @@
 import math, struct, shutil, fcntl, hashlib, io, json, os, platform, re, signal, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
-VERSION = '1.1.2'
+VERSION = '1.1.3-alpha2'
 LEGACY = {
     'ab501a32819b6f5057511cea389fb8a8294b2ee17e1936b2f2380530baccfec6':'0.4.1',
     '433e1685fc2fa8a99d9cf02c73cf3a7ab084933ebbd8c86a5832ef3b1a624ad3':'0.5.0',
@@ -101,7 +101,7 @@ def check_release():
     require(hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest()==rid)
     require(all(Path(n).name==n and not (folder/n).is_symlink() and (folder/n).is_file() and digest(folder/n)==h for n,h in files.items()),'incomplete')
     require(LIB.is_file() and digest(LIB)==files['driver_frame_finger_standalone.so'] and registrations()==1 and (ROOT/'dashboard.vrmanifest').is_file(),'incomplete')
-    version=re.search(r"^FRAME_FINGER_VERSION = '([0-9]+\.[0-9]+\.[0-9]+(?:-pre-[0-9]{1,3})?)'$",(folder/'launch-frame-release.py').read_text(),re.M)
+    version=re.search(r"^FRAME_FINGER_VERSION = '([0-9]+\.[0-9]+\.[0-9]+(?:-pre-[0-9]{1,3}|-alpha[0-9]{0,3})?)'$",(folder/'launch-frame-release.py').read_text(),re.M)
     return folder,version[1] if version else LEGACY.get(rid,'unknown')
 
 def panels():

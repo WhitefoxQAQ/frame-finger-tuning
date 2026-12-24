@@ -29,7 +29,13 @@ const WORDS: usize = 128;
 #[repr(C)]
 struct Page {
     stage: AtomicU64,
-    seq: AtomicU64,
+    published: AtomicU64,
+    entered: AtomicU64,
+    returned: AtomicU64,
+    slots: [Slot; 2],
+}
+#[repr(C)]
+struct Slot {
     timestamp: AtomicU64,
     text: [AtomicU64; WORDS],
 }
@@ -95,6 +101,10 @@ impl Live {
     pub fn stage(&self, stage: u64) {
         self.page().stage.store(stage, Release);
     }
+    pub fn callback(&self, enter: bool) {
+        let p = self.page();
+        if enter { &p.entered } else { &p.returned }.fetch_add(1, Relaxed);
+    }
     pub fn publish(&self, message: &str) {
         if message.len() >= WORDS * 8 {
             return;
@@ -102,27 +112,28 @@ impl Live {
         let p = self.page();
         let mut bytes = [0; WORDS * 8];
         bytes[..message.len()].copy_from_slice(message.as_bytes());
-        p.seq.fetch_add(1, AcqRel);
-        for (word, chunk) in p.text.iter().zip(bytes.chunks_exact(8)) {
+        // Single writer. Leave the published slot untouched until commit.
+        let next = p.published.load(Relaxed).wrapping_add(1);
+        let slot = &p.slots[next as usize & 1];
+        std::sync::atomic::fence(Release);
+        for (word, chunk) in slot.text.iter().zip(bytes.chunks_exact(8)) {
             word.store(u64::from_le_bytes(chunk.try_into().unwrap()), Relaxed);
         }
-        p.timestamp.store(now(), Relaxed);
-        p.seq.fetch_add(1, Release);
+        slot.timestamp.store(now(), Relaxed);
+        p.published.store(next, Release);
     }
     fn snapshot(&self, pid: &str) -> Option<(String, u64)> {
         let p = self.page();
         for _ in 0..3 {
-            let seq = p.seq.load(Acquire);
-            if seq & 1 != 0 {
-                continue;
-            }
+            let seq = p.published.load(Acquire);
+            let slot = &p.slots[seq as usize & 1];
             let mut bytes = [0; WORDS * 8];
-            for (word, chunk) in p.text.iter().zip(bytes.chunks_exact_mut(8)) {
+            for (word, chunk) in slot.text.iter().zip(bytes.chunks_exact_mut(8)) {
                 chunk.copy_from_slice(&word.load(Relaxed).to_le_bytes());
             }
-            let time = p.timestamp.load(Relaxed);
+            let time = slot.timestamp.load(Relaxed);
             std::sync::atomic::fence(Acquire);
-            if seq != p.seq.load(Relaxed) {
+            if seq != p.published.load(Relaxed) {
                 continue;
             }
             let text = std::str::from_utf8(&bytes).ok()?.trim_end_matches('\0');
@@ -139,7 +150,11 @@ impl Live {
                 _ => "unknown",
             };
             return Some((
-                format!("{text} stage={stage}"),
+                format!(
+                    "{text} stage={stage} entered={} returned={}",
+                    p.entered.load(Acquire),
+                    p.returned.load(Acquire)
+                ),
                 now().checked_sub(time).unwrap_or(u64::MAX),
             ));
         }
@@ -194,7 +209,7 @@ fn interrupted_writer_keeps_diagnostics() {
         .contains("driver_build=test stage=property"));
     let next = Live::start(&dir, "pid=8 ready").unwrap();
     fs::write(&status, "pid=8 ready mapped=1").unwrap();
-    assert_eq!(read(&dir).unwrap().0, "pid=8 ready stage=idle");
+    assert!(read(&dir).unwrap().0.starts_with("pid=8 ready stage=idle"));
     drop(next);
     fs::remove_file(status).unwrap();
     fs::remove_file(dir.join("status.live")).unwrap();
@@ -208,6 +223,12 @@ fn live_heartbeat_survives_exit_and_ignores_previous_sessions() {
     fs::write(&status, "pid=7 ready mapped=1").unwrap();
     let live = Live::start(&dir, "pid=7 ready").unwrap();
     live.publish("pid=7 ready devices=[1, 2] synced=3");
+    // Simulate a writer stalled halfway through the next slot.
+    let page = live.page();
+    let inactive = (page.published.load(Acquire) as usize + 1) & 1;
+    page.slots[inactive].text[0].store(u64::MAX, Relaxed);
+    live.callback(true);
+    assert!(read(&dir).unwrap().0.contains("entered=1 returned=0"));
     live.stage(2);
     assert!(read(&dir).unwrap().0.contains("synced=3 stage=property"));
     drop(live);

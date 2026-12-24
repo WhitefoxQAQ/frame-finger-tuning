@@ -2,7 +2,10 @@
 mod controller;
 #[allow(dead_code)]
 mod filter;
+mod local_packet;
 mod pc_status;
+#[path = "pair.rs"]
+mod routing;
 use filter::{valid, Bone, Hand};
 use std::{
     ffi::{c_char, c_void, CStr},
@@ -111,7 +114,26 @@ unsafe fn callback_owner(api: &Input005) -> String {
 static PREV: OnceLock<Update> = OnceLock::new();
 static API: AtomicUsize = AtomicUsize::new(0);
 static PROPS: AtomicUsize = AtomicUsize::new(0);
-static IDS: [AtomicU32; 2] = [const { AtomicU32::new(64) }; 2];
+static IDS: routing::Pair = routing::Pair::empty();
+static TRACE: std::sync::RwLock<Option<std::sync::Arc<pc_status::Live>>> =
+    std::sync::RwLock::new(None);
+struct Callback(Option<std::sync::Arc<pc_status::Live>>);
+impl Callback {
+    fn enter() -> Self {
+        let live = TRACE.try_read().ok().and_then(|p| p.clone());
+        if let Some(p) = &live {
+            p.callback(true);
+        }
+        Self(live)
+    }
+}
+impl Drop for Callback {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            p.callback(false);
+        }
+    }
+}
 static SEEN: AtomicU64 = AtomicU64::new(0);
 static COUNT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static LAST_ID: AtomicU32 = AtomicU32::new(64);
@@ -135,7 +157,6 @@ fn update_max(dst: &AtomicU64, value: u64) {
 // negative matches, expire inactive devices and bound each tick to two IDs.
 #[derive(Default)]
 struct Discovery {
-    recent: [u64; 3],
     roles: [u64; 2],
     checked: u64,
     cursor: u32,
@@ -143,9 +164,8 @@ struct Discovery {
 }
 impl Discovery {
     fn refresh(&mut self, seen: u64, mut query: impl FnMut(u64) -> [u64; 2]) -> [u32; 2] {
-        let live = (seen | self.recent.iter().fold(0, |a, b| a | b)) & !1;
-        self.recent.rotate_left(1);
-        self.recent[2] = seen;
+        // Recheck immediately after even a single missed observation window.
+        let live = seen & !1;
         self.ticks += 1;
         if self.ticks == 42 {
             self.ticks = 0;
@@ -285,13 +305,11 @@ fn discovery_is_bounded_cached_and_expires() {
     assert_eq!(d.refresh(4, &mut query), [2, 64]);
     assert_eq!(d.refresh(4, &mut query), [2, 64]);
     assert_eq!(d.refresh(12, &mut query), [2, 3]);
-    for _ in 0..4 {
-        d.refresh(8, &mut query);
-    }
+    d.refresh(8, &mut query);
     assert_eq!(d.roles, [0, 8]);
     assert_eq!(d.refresh(12, &mut query), [2, 3]);
     assert_eq!(masks, [4, 8, 4]);
-    assert_eq!(d.refresh(1 << 25, |m| [m, 0]), [25, 3]);
+    assert_eq!(d.refresh(1 << 25, |m| [m, 0]), [25, 64]);
     for _ in 0..80 {
         d.refresh(u64::MAX, |m| {
             assert!(m.count_ones() <= 2);
@@ -299,6 +317,13 @@ fn discovery_is_bounded_cached_and_expires() {
         });
     }
     assert_eq!(d.roles, [0, 0]);
+}
+#[test]
+fn reused_index_never_inherits_the_old_role() {
+    let mut d = Discovery::default();
+    assert_eq!(d.refresh(4, |m| [m, 0]), [2, 64]);
+    assert_eq!(d.refresh(0, |_| panic!()), [64, 64]);
+    assert_eq!(d.refresh(4, |m| [0, m]), [64, 2]);
 }
 #[test]
 fn busy_stream_skips_frame_without_blocking() {
@@ -310,7 +335,10 @@ fn busy_stream_skips_frame_without_blocking() {
 struct Stream {
     discovery: Discovery,
     owner: (usize, String),
-    live: pc_status::Live,
+    live: std::sync::Arc<pc_status::Live>,
+    last_stamp: u64,
+    stale: u64,
+    backlog: u64,
     socket: UdpSocket,
     last: Instant,
     packets: u64,
@@ -323,6 +351,7 @@ unsafe extern "C" fn pose(this: P, h: u64, range: i32, bones: *const Bone, n: u3
     let Some(&original) = PREV.get() else {
         return 1;
     };
+    let _trace = Callback::enter();
     let pass = || original(this, h, range, bones, n);
     if range != 1 || n != 31 || bones.is_null() || !bones.is_aligned() {
         return pass();
@@ -334,7 +363,7 @@ unsafe extern "C" fn pose(this: P, h: u64, range: i32, bones: *const Bone, n: u3
         return pass();
     }
     OBSERVED.fetch_or(1u64 << id, Relaxed);
-    let Some(s) = IDS.iter().position(|x| x.load(Acquire) == id) else {
+    let Some(s) = IDS.get().iter().position(|&x| x == id) else {
         return pass();
     };
     let Some(lock) = POSE[s].read() else {
@@ -448,9 +477,11 @@ unsafe extern "C" fn init(_: P, ctx: P) -> i32 {
         return 0;
     };
     if socket.set_nonblocking(true).is_err() {
+        report("socket-error");
         return 0;
     }
     let Ok(addr) = socket.local_addr() else {
+        report("socket-error");
         return 0;
     };
     let Ok(live) = pc_status::Live::start(
@@ -460,6 +491,7 @@ unsafe extern "C" fn init(_: P, ctx: P) -> i32 {
         report("status-error");
         return 0;
     };
+    let live = std::sync::Arc::new(live);
     let api = table::<Input005>(input);
     if !connect(api, true) {
         report(&format!("unsupported-layout{}", callback_owner(api)));
@@ -470,7 +502,10 @@ unsafe extern "C" fn init(_: P, ctx: P) -> i32 {
     if let Ok(mut stream) = STREAM.try_lock() {
         *stream = Some(Stream {
             socket,
-            live,
+            last_stamp: 0,
+            stale: 0,
+            backlog: 0,
+            live: live.clone(),
             discovery: Discovery::default(),
             owner: (0, String::new()),
             last: Instant::now(),
@@ -486,8 +521,15 @@ unsafe extern "C" fn init(_: P, ctx: P) -> i32 {
         report("stream-busy");
         return 0;
     }
-    let _ = fs::write(dir().join("port.txt"), addr.port().to_string());
-    report(&format!("ready driver_build={BUILD} mapped=1"));
+    if let Ok(mut t) = TRACE.try_write() {
+        *t = Some(live);
+    }
+    if fs::write(dir().join("port.txt"), addr.port().to_string()).is_err() {
+        cleanup(ptr::null_mut());
+        report("port-error");
+        return 0;
+    }
+    report(&format!("ready driver_build={BUILD} mapped=1 timed=1"));
     0
 }
 unsafe extern "C" fn frame(this: P) {
@@ -507,14 +549,16 @@ unsafe fn frame_inner(_: P) {
     };
     let Some(s) = s.as_mut() else { return };
     s.live.stage(1);
-    let mut buf = [0u8; 1993];
+    let mut buf = [0u8; 2001];
+    let mut drained = false;
     let mut newest = None;
     for _ in 0..16 {
         let Ok((n, addr)) = s.socket.recv_from(&mut buf) else {
+            drained = true;
             break;
         };
         if !addr.ip().is_loopback()
-            || n != 1992
+            || n != 2000
             || &buf[..4] != b"FC01"
             || buf[4] > 14
             || buf[4] & 3 == 3
@@ -522,12 +566,25 @@ unsafe fn frame_inner(_: P) {
         {
             continue;
         }
+        let Some(age) =
+            local_packet::accept(&buf[..n], local_packet::clock_us(), &mut s.last_stamp)
+        else {
+            s.stale += 1;
+            continue;
+        };
         s.packets += 1;
-        newest = Some(buf);
+        newest = Some((buf, Instant::now() - age));
     }
     // A slow render frame may drain several packets. Only publish the newest
     // one and validate bones before taking the short per-hand lock.
-    if let Some(buf) = newest {
+    if !drained {
+        // A clear can be behind this batch. Never replay a partial backlog.
+        s.backlog += 1;
+        s.flags = 0;
+        for p in &POSE {
+            p.publish(None);
+        }
+    } else if let Some((buf, when)) = newest {
         s.flags = buf[5];
         s.mode = buf[4];
         for (i, p) in POSE.iter().enumerate() {
@@ -538,7 +595,7 @@ unsafe fn frame_inner(_: P) {
                 .read_unaligned();
             let next = if s.mode != 0 && s.flags & (1 << i) != 0 && valid(&bones) {
                 Some(Source {
-                    when: Instant::now(),
+                    when,
                     mode: s.mode,
                     bones,
                 })
@@ -572,8 +629,9 @@ unsafe fn frame_inner(_: P) {
     let counts = COUNT.each_ref().map(|v| v.load(Relaxed));
     let mut submitted = 0u8;
     let mut hz = [-1.; 2];
+    let old = IDS.get();
     for j in 0..2 {
-        let previous_id = IDS[j].swap(ids[j], AcqRel);
+        let previous_id = old[j];
         hz[j] = submitted_hz(
             s.previous[j],
             counts[j],
@@ -586,6 +644,7 @@ unsafe fn frame_inner(_: P) {
             submitted |= 1 << j;
         }
     }
+    IDS.replace(ids);
     s.previous = counts;
     let active = POSE.each_ref().map(|x| x.read().is_some());
     let received = (active[0] as u8) | ((active[1] as u8) << 1);
@@ -603,16 +662,17 @@ unsafe fn frame_inner(_: P) {
     let callback_total = CALLBACKS.each_ref().map(|v| v.load(Relaxed));
     let callback_max = MAX_CALLBACK_US.each_ref().map(|v| v.load(Relaxed));
     let original_max = MAX_ORIGINAL_US.each_ref().map(|v| v.load(Relaxed));
-    let status = format!("pid={} ready devices={ids:?} active={active:?} received={received} synced={synced} packets={} mode={} hands={} seen={} id={} submitted={counts:?} left_hz={:.2} right_hz={:.2} driver_build={BUILD} frame_calls={} skipped={} frame_max_us={} property_max_us={} properties={} callback_calls={callback_total:?} callback_max_us={callback_max:?} original_max_us={original_max:?}{owner}",
+    let status = format!("pid={} ready devices={ids:?} active={active:?} received={received} synced={synced} packets={} mode={} hands={} seen={} id={} submitted={counts:?} left_hz={:.2} right_hz={:.2} driver_build={BUILD} timed=1 stale_udp={} backlog={} frame_calls={} skipped={} frame_max_us={} property_max_us={} properties={} callback_calls={callback_total:?} callback_max_us={callback_max:?} original_max_us={original_max:?}{owner}",
         std::process::id(),s.packets,s.mode,s.flags,SEEN.load(Relaxed),LAST_ID.load(Relaxed),hz[0],hz[1],
-        FRAME_CALLS.load(Relaxed),FRAME_SKIPPED.load(Relaxed),MAX_FRAME_US.load(Relaxed),MAX_PROPERTIES_US.load(Relaxed),QUERIES.load(Relaxed));
+        s.stale,s.backlog,FRAME_CALLS.load(Relaxed),FRAME_SKIPPED.load(Relaxed),MAX_FRAME_US.load(Relaxed),MAX_PROPERTIES_US.load(Relaxed),QUERIES.load(Relaxed));
     s.live.publish(&status);
     s.live.stage(0);
 }
 unsafe extern "C" fn cleanup(_: P) {
     PROPS.store(0, Release);
-    for v in &IDS {
-        v.store(64, Release);
+    IDS.replace([64; 2]);
+    if let Ok(mut t) = TRACE.try_write() {
+        *t = None;
     }
     let api = API.swap(0, AcqRel) as *const Input005;
     if !api.is_null() {

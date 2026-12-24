@@ -1,8 +1,10 @@
 #![windows_subsystem = "windows"]
 mod interpolate;
-#[path="../src/curl/pc_status.rs"]
-mod pc_status;
+#[path = "../src/curl/local_packet.rs"]
+mod local_packet;
 mod pairing;
+#[path = "../src/curl/pc_status.rs"]
+mod pc_status;
 // SteamVR starts this receiver without opening the control panel.
 use pairing::{dir, load};
 use std::{
@@ -31,7 +33,7 @@ fn active(root: &Path) -> Option<u16> {
     if !root.join("auto.enabled").exists() {
         return None;
     }
-    let (state,age) = pc_status::read(root).ok()?;
+    let (state, age) = pc_status::read(root).ok()?;
     if age >= 5000 || !state.contains(" ready") {
         return None;
     }
@@ -125,9 +127,10 @@ fn link(
     tls.sock.set_read_timeout(Some(POLL))?;
     let dst = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     dst.connect((Ipv4Addr::LOCALHOST, port))?;
+    let timed = local_packet::supported(root);
     thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::sync_channel(32);
-        let sender = scope.spawn(move || interpolate::pump(rx, dst, root));
+        let sender = scope.spawn(move || interpolate::pump(rx, dst, root, timed));
         let mut last = Instant::now();
         let mut state = 255;
         let mut reader = FrameReader::new(last);

@@ -1,4 +1,8 @@
 #include <limits>
+#include <condition_variable>
+#include <map>
+#include <mutex>
+#include <thread>
 #ifdef FRAME_CURL
 #include "../correction/live-meters.hpp"
 #include "../correction/finger-smoothing.hpp"
@@ -10,6 +14,7 @@ extern "C" void framecurl_levels(int*,unsigned);
 extern "C" int framecurl_init(void*);
 extern "C" void framecurl_cleanup();
 extern "C" void framecurl_frame();
+extern "C" void framecurl_maintenance();
 extern "C" bool framecurl_refs_ready();
 extern "C" void framecurl_live(bool);
 extern "C" void framecurl_hands(unsigned,unsigned);
@@ -124,7 +129,7 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
 #ifdef FRAME_SCALAR_ALL_FINGERS_BETA
     uint64_t betaLearnUntil=0,betaNextStatus=0;int betaLearnRow=-1;unsigned betaLearnApplied=0,betaLearnFinished=0,betaLearnMask=255;std::string betaLearnId;
     std::optional<uint64_t> baselineReset;
-    static std::string readBetaFile(const char* name,size_t limit){
+    static std::string readFile(const char* name,size_t limit){
         std::string path=statePath("settings-ui/");path+=name;
         int fd=open(path.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);if(fd<0)return {};
         struct stat info{};std::string body;ssize_t count=-1;
@@ -133,7 +138,7 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         }
         close(fd);return count>0&&static_cast<size_t>(count)==body.size()?body:std::string{};
     }
-    static bool writeBetaStatus(const std::string& content, const char* relative="settings-ui/beta-status.txt"){
+    static bool writeFile(const std::string& content, const char* relative="settings-ui/beta-status.txt"){
         std::string path=statePath(relative);
         auto pattern=path+".tmp-XXXXXX";std::vector<char> tmp(pattern.begin(),pattern.end());tmp.push_back(0);
         int fd=mkstemp(tmp.data());if(fd<0)return false;
@@ -143,6 +148,106 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         if(ok&&rename(tmp.data(),path.c_str())==0)return true;
         unlink(tmp.data());
         return false;
+    }
+#ifdef FRAME_CURL
+    // Only the worker touches recurring files. RunFrame exchanges complete
+    // snapshots with try_lock. A busy disk cannot stall controller submission.
+    using Files=std::map<std::string,std::string>;
+    Files inputFiles, outputFiles, incoming, outgoing;
+    std::mutex fileMutex;
+    std::condition_variable wake;
+    std::thread ioThread;
+    bool stopping=false, available=false;
+
+    struct Settings {
+        unsigned smooth=finger_smoothing::initial, spread=finger_smoothing::initialSpread, mode=0;
+        bool deadzone=false;
+    } diskSettings, nextSettings;
+    void exchangeFiles(){
+        std::unique_lock<std::mutex> lock(fileMutex,std::try_to_lock);
+        if(!lock)return;
+        if(available){
+            incoming.swap(inputFiles);
+            diskSettings=nextSettings;
+            available=false;
+        }
+        if(outgoing.empty())outgoing.swap(outputFiles);
+    }
+    void fileLoop(){
+        using namespace std::chrono;
+        bool saved=true;
+        unsigned iteration=0;
+        Settings settings;
+        for(;;){
+            Files batch;
+            bool done;
+            {
+                std::unique_lock<std::mutex> lock(fileMutex);
+                done=stopping;
+                batch.swap(outgoing);
+            }
+            // Sorted order commits the baseline before acknowledging learning.
+            for(auto& item:batch){
+                if(item.first=="settings-ui/learn-result.txt"&&!saved){
+                    std::istringstream in(item.second);
+                    std::string kind,stamp,id,row,samples;
+                    if(!(in>>kind>>stamp>>id))continue;
+                    if(kind=="FRAME_LEARN_BATCH_1")item.second=kind+" "+stamp+" "+id+" 0\n";
+                    else if(in>>row>>samples)item.second=kind+" "+stamp+" "+id+" "+row+" "+samples+" save_failed\n";
+                    else continue;
+                }
+                bool ok=writeFile(item.second,item.first.c_str());
+                if(item.first=="settings-ui/dynamic-baselines.txt")saved=ok;
+            }
+            if(done)return;
+            Files next;
+            for(auto name:{"ui-heartbeat.txt","observe-request.txt","observe-activate.txt","observe-stop.txt","beta-learn.txt"})
+                next[name]=readFile(name,160);
+            for(auto name:{"beta-live-profile.txt","dynamic-baselines.txt"})
+                next[name]=readFile(name,4096);
+            if(iteration++%6==0){
+                settings.smooth=finger_smoothing::load(statePath("settings-ui/smoothing.txt"));
+                settings.mode=finger_smoothing::loadMode(statePath("settings-ui/spread-mode.txt"));
+                settings.deadzone=finger_smoothing::load(statePath("settings-ui/spread-deadzone.txt"),0)==1;
+                settings.spread=finger_smoothing::load(statePath("settings-ui/spread.txt"),finger_smoothing::initialSpread);
+            }
+            framecurl_maintenance();
+            std::unique_lock<std::mutex> lock(fileMutex);
+            incoming.swap(next);
+            nextSettings=settings;
+            available=true;
+            wake.wait_for(lock,milliseconds(80),[this]{return stopping;});
+        }
+    }
+    void stopFiles(){
+        if(!ioThread.joinable())return;
+        {
+            std::lock_guard<std::mutex> lock(fileMutex);
+            for(auto& item:outputFiles)outgoing[item.first]=std::move(item.second);
+            outputFiles.clear();
+            stopping=true;
+        }
+        wake.notify_one();
+        ioThread.join();
+        inputFiles.clear();incoming.clear();available=false;
+    }
+
+#endif
+    std::string readBetaFile(const char* name,size_t limit){
+#ifdef FRAME_CURL
+        auto it=inputFiles.find(name);
+        return it!=inputFiles.end()&&it->second.size()<=limit?it->second:std::string{};
+#else
+        return readFile(name,limit);
+#endif
+    }
+    bool writeBetaStatus(const std::string& content,const char* relative="settings-ui/beta-status.txt"){
+#ifdef FRAME_CURL
+        outputFiles[relative]=content;
+        return true; // queued, learn-result is acknowledged only after disk commit
+#else
+        return writeFile(content,relative);
+#endif
     }
     void evaluateBeta(const frame_supervision::UiHeartbeat& ui,[[maybe_unused]] const frame_supervision::PcOffProof& proof,uint64_t now){
         frame_settings::Profile profile;
@@ -192,7 +297,7 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
             }
             char line[128]{};
             std::snprintf(line,sizeof(line),"FrameFingerLearn: row=%u samples=%u result=%s",
-                result->row,result->samples,result->applied?(savedThisPass?"applied":"save_failed"):"insufficient_samples");
+                result->row,result->samples,result->applied?(savedThisPass?"accepted":"save_failed"):"insufficient_samples");
             logger->Log(line);
             if(betaLearnRow==frame_beta::learnAllFingers){
                 betaLearnFinished|=1u<<result->row;
@@ -505,7 +610,22 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         }
     }
 #ifdef FRAME_COMPAT_OBSERVATION_UI
+    bool pendingRestore=false;
+    bool finishRestore(){
+        std::unique_lock<std::mutex> guard(frame_off_probe::observationMutex,std::try_to_lock);
+        if(!guard)return false;
+        auto& trial=frame_off_probe::observation;
+        trial.restored(!offProbe.restartRequired(),false);
+        if(trial.rearmAfterDisconnect()){
+            structuralStatus="waiting none";
+            structuralDone=false;
+            structuralNext=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+            experimentalRequestAfter=frame_off_probe::observationMs()+2000;
+        }
+        return true;
+    }
     void experimentalTick(){
+        if(pendingRestore){pendingRestore=!finishRestore();return;}
         using namespace frame_observation;
         const auto heartbeat=readBetaFile("ui-heartbeat.txt",160);
         const auto now=frame_off_probe::observationMs();
@@ -544,7 +664,8 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
                 structuralStatus=std::string("rejected ")+frame_compat_check::reasonName(verdict.reason);
                 return;
             }
-            const auto latestHeartbeat=readBetaFile("ui-heartbeat.txt",160);
+            // Reconfirm consent synchronously only at initial attachment.
+            const auto latestHeartbeat=readFile("ui-heartbeat.txt",160);
             const auto atAttach=frame_off_probe::observationMs();
             frame_supervision::UiHeartbeat latest{};
             if(!frame_supervision::parseHeartbeat(latestHeartbeat,atAttach,latest,1500)||
@@ -620,17 +741,7 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
             writeBetaStatus("", "settings-ui/touch-status.txt");
             structuralStatus=offProbe.restartRequired()?"restore_failed restart_required":stopped?"stopped none":std::string("rejected ")+reasonCode(reason);
             if(logger)logger->Log(("FrameCompat: "+structuralStatus).c_str());
-            std::lock_guard<std::mutex> guard(frame_off_probe::observationMutex);
-            auto& trial=frame_off_probe::observation;
-            trial.restored(!offProbe.restartRequired(),false);
-            if(trial.rearmAfterDisconnect()){
-                // Publish a waiting state before asking the UI for fresh consent.
-                // Re-run the full structural check and census before reattaching.
-                structuralStatus="waiting none";
-                structuralDone=false;
-                structuralNext=std::chrono::steady_clock::now()+std::chrono::seconds(2);
-                experimentalRequestAfter=frame_off_probe::observationMs()+2000;
-            }
+            pendingRestore=!finishRestore();
         }else{
             auto tick=frame_off_probe::observationMs();
             frame_off_probe::allFingers.configure(bindings,tick);
@@ -831,14 +942,19 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         if(!monitoring&&matched>=4)attempts=12;
     }
 public:
+#ifdef FRAME_CURL
+    ~Provider(){stopFiles();}
+#endif
     vr::EVRInitError Init(vr::IVRDriverContext* context)override{
         if(!context||active)return vr::VRInitError_Driver_Failed;
         active=true;
 #ifdef FRAME_CURL
-        framecurl_spread_mode(finger_smoothing::loadMode(statePath("settings-ui/spread-mode.txt")));
-        framecurl_smoothing(finger_smoothing::load(statePath("settings-ui/smoothing.txt")));
-        framecurl_spread_deadzone(finger_smoothing::load(statePath("settings-ui/spread-deadzone.txt"),0)==1);
-        framecurl_spread(finger_smoothing::load(statePath("settings-ui/spread.txt"),finger_smoothing::initialSpread));
+        stopping=false;
+#ifdef FRAME_COMPAT_OBSERVATION_UI
+        pendingRestore=false;
+#endif
+        try{ioThread=std::thread([this]{fileLoop();});}
+        catch(...){active=false;return vr::VRInitError_Driver_Failed;}
         nextDevices={};ownerText.clear();ownerEntries={};nextSlowLog={};
         ownersAt=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         framecurl_init(context);
@@ -961,6 +1077,7 @@ public:
     }
     void Cleanup()override{
 #ifdef FRAME_CURL
+        stopFiles();
         framecurl_skeleton_devices(0);framecurl_live(false);framecurl_cleanup();
 #endif
 #ifdef FRAME_SCALAR_CONTINUOUS_SHADOW
@@ -982,6 +1099,7 @@ public:
             std::atomic_flag& flag;
             ~ReleaseFrame(){flag.clear(std::memory_order_release);}
         } release{inFrame};
+        exchangeFiles();
         auto stageStart=std::chrono::steady_clock::now();
         auto timing=[&](const char* stage){
             const auto end=std::chrono::steady_clock::now();
@@ -1041,15 +1159,15 @@ public:
             const bool disk=at>=nextSettingRead;
             if(disk)nextSettingRead=at+500000;
             if(encoded>=1&&encoded<=finger_smoothing::maximum+1u)framecurl_smoothing(encoded-1);
-            else if(disk)framecurl_smoothing(finger_smoothing::load(statePath("settings-ui/smoothing.txt")));
+            else if(disk)framecurl_smoothing(diskSettings.smooth);
             const auto selection=bus.requested(at)?bus.spreadMode():0;
             if(selection>=1&&selection<=3)framecurl_spread_mode(selection-1);
-            else if(disk)framecurl_spread_mode(finger_smoothing::loadMode(statePath("settings-ui/spread-mode.txt")));
+            else if(disk)framecurl_spread_mode(diskSettings.mode);
             const auto dz=bus.requested(at)?bus.spreadDeadzone():0;
             if(dz==1||dz==2)framecurl_spread_deadzone(dz==2);
-            else if(disk)framecurl_spread_deadzone(finger_smoothing::load(statePath("settings-ui/spread-deadzone.txt"),0)==1);
+            else if(disk)framecurl_spread_deadzone(diskSettings.deadzone);
             if(fan>=1&&fan<=101)framecurl_spread(fan-1);
-            else if(disk)framecurl_spread(finger_smoothing::load(statePath("settings-ui/spread.txt"),finger_smoothing::initialSpread));
+            else if(disk)framecurl_spread(diskSettings.spread);
             if(bus.requested(at)){
                 live_meter::Samples levels;
                 framecurl_levels(levels.data(),levels.size());

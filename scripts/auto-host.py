@@ -26,12 +26,25 @@ def session():
         pid=sp.check_output(['pgrep','-u',str(os.getuid()),'-x','vrlinkrunthread'],stderr=sp.DEVNULL).split()[0].decode()
         return pid
     except (OSError,IndexError,sp.CalledProcessError):return None
-def addresses():
+def addresses(path=None):
+    # Search backwards for the last announcement, even in a long session.
+    # Never combine peers from different announcements or rotated files.
+    marker=b'UDPServerAddresses:'
     try:
-        with LOG.open('rb') as f:
-            f.seek(max(0,os.fstat(f.fileno()).st_size-4194304))
-            return peers(f.read().decode(errors='replace'))
-    except OSError:return set()
+        with (path or LOG).open('rb') as f:
+            end=os.fstat(f.fileno()).st_size
+            suffix=b''
+            while end:
+                start=max(0,end-65536)
+                f.seek(start)
+                block=f.read(end-start)
+                if len(block)!=end-start:return set()
+                data=block+suffix
+                if marker in data:return peers(data.decode(errors='replace'))
+                suffix=data[:8192]
+                end=start
+    except OSError:pass
+    return set()
 def receive(conn,n):
     buf=b''
     while len(buf)<n:

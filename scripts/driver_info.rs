@@ -26,6 +26,9 @@ fn hints(text: &str, names: &mut BTreeSet<&'static str>) {
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect();
+    if compact.contains("bigscreenbeyond") {
+        names.insert("BigscreenBeyond");
+    }
     if compact.contains("gunstockbuddy") {
         names.insert("GunstockBuddy");
     }
@@ -107,6 +110,10 @@ fn heartbeat_detail(raw: &str, age_ms: u64, current_pid: Option<u32>) -> String 
             "frame_max_us=",
             "property_max_us=",
             "skipped=",
+            "entered=",
+            "returned=",
+            "stale_udp=",
+            "backlog=",
             "frame_calls=",
             "properties=",
             "seen=",
@@ -132,6 +139,7 @@ fn heartbeat_detail(raw: &str, age_ms: u64, current_pid: Option<u32>) -> String 
             | "missing-context"
             | "stream-busy"
             | "status-error"
+            | "port-error"
     ) {
         out.push_str(&format!(" state={state}"));
     }
@@ -336,7 +344,9 @@ pub fn report(source: &str, info: &Value, tx: &Sender<Event>) {
         }
     }
     for name in leads {
-        let label = if name == "GunstockBuddy" {
+        let label = if name == "BigscreenBeyond" {
+            "Bigscreen Beyond Utility (#8)"
+        } else if name == "GunstockBuddy" {
             "Gunstock Buddy"
         } else {
             "00vrinput…"
@@ -449,6 +459,17 @@ mod tests {
         ] {
             assert!(!heartbeat_detail(bad, 1, Some(12)).contains("callbacks="));
         }
+    }
+    #[test]
+    fn beyond_registration_is_a_hint_only() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        report("PC", &json!({"registered":["bigscreenbeyond"]}), &tx);
+        drop(tx);
+        let mut events = rx.into_iter();
+        assert!(
+            matches!(events.next(),Some(Event::Candidate(s)) if s.contains("Bigscreen Beyond Utility"))
+        );
+        assert!(!events.any(|v| matches!(v, Event::Owner(_))));
     }
     #[test]
     fn numeric_input_driver_is_only_a_lead() {
