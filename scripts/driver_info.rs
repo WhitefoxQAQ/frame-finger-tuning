@@ -47,6 +47,156 @@ fn current_owner(raw: &str, pid: u32, recent: bool) -> Option<&str> {
         .find_map(|x| x.strip_prefix("skeleton_owner="))
         .filter(|s| safe(s))
 }
+fn pair_field(raw: &str, key: &str) -> Option<[u64; 2]> {
+    let (_, rest) = raw.split_once(&format!(" {key}["))?;
+    let (value, tail) = rest.split_once(']')?;
+    if !tail.is_empty() && !tail.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut parts = value.split(',');
+    let a = parts.next()?.trim().parse().ok()?;
+    let b = parts.next()?.trim().parse().ok()?;
+    parts.next().is_none().then_some([a, b])
+}
+fn heartbeat_detail(raw: &str, age_ms: u64, current_pid: Option<u32>) -> String {
+    let mut parts = raw.split_ascii_whitespace();
+    let pid = parts
+        .next()
+        .and_then(|x| x.strip_prefix("pid="))
+        .and_then(|x| x.parse::<u32>().ok());
+    let state = parts.next().unwrap_or("missing");
+    let running = current_pid.is_some() && pid == current_pid;
+    let freshness = if running && age_ms < 1500 {
+        "fresh"
+    } else if current_pid.is_none() {
+        "SteamVR stopped"
+    } else if pid != current_pid {
+        "different SteamVR process"
+    } else {
+        "stale"
+    };
+    let mut out = format!("PC · framecurl_link heartbeat={freshness} age_ms={age_ms}");
+    if state == "ready" {
+        let field = |key: &str| {
+            raw.split_ascii_whitespace()
+                .find_map(|s| s.strip_prefix(key))
+        };
+        if field("driver_build=") == Some(env!("CARGO_PKG_VERSION")) {
+            out.push_str(concat!(" driver_build=", env!("CARGO_PKG_VERSION")));
+        } else {
+            out.push_str(" driver_build=older-or-unknown");
+        }
+        if let Some(stage) = field("stage=").filter(|s| {
+            matches!(
+                *s,
+                "idle" | "receive" | "property" | "publish" | "cleanup" | "owner"
+            )
+        }) {
+            out.push_str(&format!(" stage={stage}"));
+        }
+        if let Some(v) = pair_field(raw, "callback_calls=") {
+            out.push_str(&format!(" callbacks={v:?}"));
+        }
+        if let Some(v) = pair_field(raw, "callback_max_us=") {
+            out.push_str(&format!(" callback_max_us={v:?}"));
+        }
+        if let Some(v) = pair_field(raw, "original_max_us=") {
+            out.push_str(&format!(" original_max_us={v:?}"));
+        }
+        for key in [
+            "frame_max_us=",
+            "property_max_us=",
+            "skipped=",
+            "frame_calls=",
+            "properties=",
+            "seen=",
+            "packets=",
+            "received=",
+            "synced=",
+        ] {
+            if let Some(v) = raw.split_ascii_whitespace().find_map(|x| {
+                x.strip_prefix(key).filter(|n| {
+                    !n.is_empty() && n.len() <= 12 && n.bytes().all(|b| b.is_ascii_digit())
+                })
+            }) {
+                out.push_str(&format!(" {key}{v}"));
+            }
+        }
+    } else if matches!(
+        state,
+        "missing"
+            | "stopped"
+            | "unsupported-api"
+            | "unsupported-layout"
+            | "socket-error"
+            | "missing-context"
+            | "stream-busy"
+            | "status-error"
+    ) {
+        out.push_str(&format!(" state={state}"));
+    }
+    out
+}
+fn watchdog_ms(data: &[u8]) -> Option<u32> {
+    let mut found = None;
+    for line in String::from_utf8_lossy(data).lines() {
+        let Some((_, tail)) = line
+            .split_once("Failed Watchdog timeout in thread server_main in framecurl_link after ")
+        else {
+            continue;
+        };
+        let Some(token) = tail.split_ascii_whitespace().next() else {
+            continue;
+        };
+        let Ok(seconds) = token.trim_end_matches('.').parse::<f64>() else {
+            continue;
+        };
+        if seconds.is_finite() && seconds > 0. && seconds <= 600. {
+            found = Some((seconds * 1000.).round() as u32);
+        }
+    }
+    found
+}
+fn read_tail(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(limit)))?;
+    let mut data = Vec::new();
+    Read::by_ref(&mut file).take(limit).read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn heartbeat() -> (String, u64, Option<u32>) {
+    let (raw, age) = pc_dir()
+        .and_then(|root| pc_status::read(&root))
+        .unwrap_or_default();
+    (raw, age, pc_config::server_pid().ok().flatten())
+}
+pub fn snapshot_lines() -> Vec<String> {
+    let (raw, age, pid) = heartbeat();
+    let mut lines = vec![heartbeat_detail(&raw, age, pid)];
+    let Ok(path) = local().map(|p| p.join("openvr/openvrpaths.vrpath")) else {
+        return lines;
+    };
+    let Some(cfg) = fs::read(path)
+        .ok()
+        .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
+    else {
+        return lines;
+    };
+    if let Some(log) = cfg["log"][0].as_str().filter(|s| local_path(s)) {
+        for name in ["vrserver.txt", "vrserver.previous.txt"] {
+            if let Ok(data) = read_tail(&Path::new(log).join(name), 1024 * 1024) {
+                if let Some(ms) = watchdog_ms(&data) {
+                    lines.push(format!(
+                        "PC · {name} framecurl_link server_main watchdog_ms={ms}"
+                    ));
+                }
+            }
+        }
+    }
+    lines
+}
 fn pc_inventory() -> io::Result<Value> {
     let config: Value =
         serde_json::from_slice(&fs::read(local()?.join("openvr/openvrpaths.vrpath"))?)?;
@@ -140,27 +290,22 @@ fn pc_inventory() -> io::Result<Value> {
             }
         }
     }
-    let status = pc_dir()?.join("status.txt");
     let mut owners = json!({});
-    // An init-time refusal is written once and has no periodic heartbeat.
-    // Match it to the running vrserver rather than expiring it after 5 s.
-    if let Ok(Some(pid)) = pc_config::server_pid() {
-        let raw = fs::read_to_string(&status).unwrap_or_default();
-        let recent = status
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|t| t.as_secs() < 5);
-        if let Some(name) = current_owner(&raw, pid, recent) {
-            owners["skeleton"] = name.into();
-        }
+    let (raw, age, pid) = heartbeat();
+    if let Some(name) = pid.and_then(|p| current_owner(&raw, p, age < 5000)) {
+        owners["skeleton"] = name.into();
     }
-    Ok(json!({"registered":registered,"loaded":loaded,"owners":owners,"hints":leads}))
+    Ok(
+        json!({"registered":registered,"loaded":loaded,"owners":owners,"hints":leads,
+        "telemetry":heartbeat_detail(&raw,age,pid)}),
+    )
 }
 pub fn pc(tx: &Sender<Event>) {
     if let Ok(info) = pc_inventory() {
         report("PC", &info, tx);
+        if let Some(text) = info["telemetry"].as_str() {
+            let _ = tx.send(Event::Detail(text.to_owned()));
+        }
         let _ = tx.send(Event::Detail(format!(
             "PC · external registrations={} logged drivers={} other skeleton callbacks={}",
             info["registered"].as_array().map_or(0, Vec::len),
@@ -262,6 +407,48 @@ mod tests {
         assert!(
             current_owner("pid=17 ready skeleton_owner=C:/private/test.dll", 17, true).is_none()
         );
+    }
+    #[test]
+    fn pc_watchdog_and_timing_diagnostics_are_bounded() {
+        let data=b"Failed Watchdog timeout in thread server_main in framecurl_link after 11.717703 seconds. Aborting.\n";
+        assert_eq!(watchdog_ms(data), Some(11718));
+        let malformed =
+            b"Failed Watchdog timeout in thread server_main in framecurl_link after bad\n";
+        assert_eq!(
+            watchdog_ms(&[malformed.as_slice(), data, malformed].concat()),
+            Some(11718)
+        );
+        assert!(!heartbeat_detail("pid=12 private/path", 0, Some(12)).contains("private"));
+        assert!(!heartbeat_detail(
+            "pid=12 ready driver_build=private stage=private",
+            0,
+            Some(12)
+        )
+        .contains("private"));
+        assert_eq!(
+            watchdog_ms(b"Watchdog timeout in frame_finger_correction after 11.0 seconds."),
+            None
+        );
+        let ready="pid=12 ready driver_build=1.1.3-alpha devices=[1, 2] active=[true, false] callback_calls=[23, 24] callback_max_us=[100, 2500] original_max_us=[50, 2400] frame_max_us=4000 property_max_us=200 skipped=2 frame_age_ms=0";
+        let ready = &ready.replace("1.1.3-alpha", env!("CARGO_PKG_VERSION"));
+        let detail = heartbeat_detail(ready, 340, Some(12));
+        assert!(
+            detail.contains("fresh")
+                && detail.contains("callback_max_us=[100, 2500]")
+                && detail.contains(concat!("driver_build=", env!("CARGO_PKG_VERSION")))
+                && detail.contains("frame_max_us=4000")
+        );
+        assert!(
+            !detail.contains("devices") && !detail.contains("path") && !detail.contains("active")
+        );
+        assert!(heartbeat_detail(ready, 1800, Some(12)).contains("stale"));
+        assert!(heartbeat_detail(ready, 0, None).contains("SteamVR stopped"));
+        for bad in [
+            "pid=12 ready callback_calls=[1,x]",
+            "pid=12 ready callback_calls=[1,2,3]",
+        ] {
+            assert!(!heartbeat_detail(bad, 1, Some(12)).contains("callbacks="));
+        }
     }
     #[test]
     fn numeric_input_driver_is_only_a_lead() {

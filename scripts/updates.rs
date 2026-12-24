@@ -23,7 +23,10 @@ fn release(data: &[u8], local: &str) -> Result<Option<String>, ()> {
         return Err(());
     }
     let tag = v["tag_name"].as_str().ok_or(())?;
-    let current = local.split_once("-pre-").map_or(local, |(base, _)| base);
+    let current = local
+        .strip_suffix("-alpha")
+        .or_else(|| local.split_once("-pre-").map(|(base, _)| base))
+        .unwrap_or(local);
     let published = version(tag).ok_or(())?;
     let installed = version(current).ok_or(())?;
     Ok(
@@ -99,6 +102,11 @@ mod tests {
             Some("1.1.1")
         );
         assert_eq!(release(same, "1.1.2-pre-2").unwrap(), None);
+        assert_eq!(
+            release(same, "1.1.1-alpha").unwrap().as_deref(),
+            Some("1.1.1")
+        );
+        assert_eq!(release(same, "1.1.3-alpha").unwrap(), None);
     }
     #[test]
     #[ignore = "Requires access to the public GitHub Releases API"]

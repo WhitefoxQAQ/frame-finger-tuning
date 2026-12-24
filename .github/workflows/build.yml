@@ -104,8 +104,8 @@ jobs:
         run: |
           $app = Get-Item build/windows/FrameFingerTuning.exe
           $version = $app.VersionInfo.ProductVersion
-          if ($version -notmatch '^\d+\.\d+\.\d+(-pre-\d+)?$') { throw 'Invalid product version' }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v\d+\.\d+\.\d+(-pre-\d+)?$' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag/version mismatch' }
+          if ($version -notmatch '^\d+\.\d+\.\d+(-pre-\d+|-alpha)?$') { throw 'Invalid product version' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag/version mismatch' }
           $name = "FrameFingerTuning-$version"
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item $app.FullName "dist/$name.exe"

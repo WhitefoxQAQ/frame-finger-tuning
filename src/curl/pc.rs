@@ -2,6 +2,7 @@
 mod controller;
 #[allow(dead_code)]
 mod filter;
+mod pc_status;
 use filter::{valid, Bone, Hand};
 use std::{
     ffi::{c_char, c_void, CStr},
@@ -114,6 +115,72 @@ static IDS: [AtomicU32; 2] = [const { AtomicU32::new(64) }; 2];
 static SEEN: AtomicU64 = AtomicU64::new(0);
 static COUNT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static LAST_ID: AtomicU32 = AtomicU32::new(64);
+static FRAME_CALLS: AtomicU64 = AtomicU64::new(0);
+static FRAME_SKIPPED: AtomicU64 = AtomicU64::new(0);
+static OBSERVED: AtomicU64 = AtomicU64::new(0);
+const BUILD: &str = match option_env!("FRAME_DRIVER_BUILD") {
+    Some(v) => v,
+    None => "dev",
+};
+static MAX_FRAME_US: AtomicU64 = AtomicU64::new(0);
+static MAX_PROPERTIES_US: AtomicU64 = AtomicU64::new(0);
+static CALLBACKS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static MAX_CALLBACK_US: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static MAX_ORIGINAL_US: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static QUERIES: AtomicU64 = AtomicU64::new(0);
+fn update_max(dst: &AtomicU64, value: u64) {
+    dst.fetch_max(value, Relaxed);
+}
+// Only examine devices that actually submit a skeleton. Cache positive and
+// negative matches, expire inactive devices and bound each tick to two IDs.
+#[derive(Default)]
+struct Discovery {
+    recent: [u64; 3],
+    roles: [u64; 2],
+    checked: u64,
+    cursor: u32,
+    ticks: u32,
+}
+impl Discovery {
+    fn refresh(&mut self, seen: u64, mut query: impl FnMut(u64) -> [u64; 2]) -> [u32; 2] {
+        let live = (seen | self.recent.iter().fold(0, |a, b| a | b)) & !1;
+        self.recent.rotate_left(1);
+        self.recent[2] = seen;
+        self.ticks += 1;
+        if self.ticks == 42 {
+            self.ticks = 0;
+            self.checked = 0;
+        }
+        self.checked &= live;
+        // Properties can be missing while a controller is still starting.
+        if self.ticks % 4 == 0 {
+            self.checked &= self.roles[0] | self.roles[1];
+        }
+        let mut pending = seen & !self.checked & !1;
+        let mut mask = 0;
+        for _ in 0..2 {
+            if pending == 0 {
+                break;
+            }
+            let id = (pending.rotate_right(self.cursor).trailing_zeros() + self.cursor) % 64;
+            self.cursor = (id + 1) % 64;
+            mask |= 1 << id;
+            pending &= !mask;
+        }
+        let found = if mask != 0 { query(mask) } else { [0; 2] };
+        self.checked |= mask;
+        for (hand, role) in self.roles.iter_mut().enumerate() {
+            *role = (*role & live & !mask) | (found[hand] & mask);
+        }
+        self.roles.map(|ids| {
+            if ids & seen != 0 {
+                (ids & seen).trailing_zeros()
+            } else {
+                ids.trailing_zeros()
+            }
+        })
+    }
+}
 struct Source {
     when: Instant,
     mode: u8,
@@ -207,7 +274,43 @@ fn submission_frequency_uses_elapsed_time_and_resets() {
     assert_eq!(submitted_hz(12, 45, dt, false), -1.);
     assert_eq!(submitted_hz(0, 40, Duration::from_secs(3), true), -1.);
 }
+#[test]
+fn discovery_is_bounded_cached_and_expires() {
+    let mut d = Discovery::default();
+    let mut masks = Vec::new();
+    let mut query = |mask: u64| {
+        masks.push(mask);
+        [mask & 4, mask & 8]
+    };
+    assert_eq!(d.refresh(4, &mut query), [2, 64]);
+    assert_eq!(d.refresh(4, &mut query), [2, 64]);
+    assert_eq!(d.refresh(12, &mut query), [2, 3]);
+    for _ in 0..4 {
+        d.refresh(8, &mut query);
+    }
+    assert_eq!(d.roles, [0, 8]);
+    assert_eq!(d.refresh(12, &mut query), [2, 3]);
+    assert_eq!(masks, [4, 8, 4]);
+    assert_eq!(d.refresh(1 << 25, |m| [m, 0]), [25, 3]);
+    for _ in 0..80 {
+        d.refresh(u64::MAX, |m| {
+            assert!(m.count_ones() <= 2);
+            [0, 0]
+        });
+    }
+    assert_eq!(d.roles, [0, 0]);
+}
+#[test]
+fn busy_stream_skips_frame_without_blocking() {
+    let _busy = STREAM.lock().unwrap();
+    let before = FRAME_SKIPPED.load(Relaxed);
+    unsafe { frame(ptr::null_mut()) };
+    assert_eq!(FRAME_SKIPPED.load(Relaxed), before + 1);
+}
 struct Stream {
+    discovery: Discovery,
+    owner: (usize, String),
+    live: pc_status::Live,
     socket: UdpSocket,
     last: Instant,
     packets: u64,
@@ -230,6 +333,7 @@ unsafe extern "C" fn pose(this: P, h: u64, range: i32, bones: *const Bone, n: u3
     if !(1..64).contains(&id) {
         return pass();
     }
+    OBSERVED.fetch_or(1u64 << id, Relaxed);
     let Some(s) = IDS.iter().position(|x| x.load(Acquire) == id) else {
         return pass();
     };
@@ -240,6 +344,7 @@ unsafe extern "C" fn pose(this: P, h: u64, range: i32, bones: *const Bone, n: u3
         drop(lock);
         return pass();
     };
+    let call_started = Instant::now();
     let mut out = *bones.cast::<Hand>();
     for j in 0..5 {
         let enabled = match j {
@@ -255,7 +360,13 @@ unsafe extern "C" fn pose(this: P, h: u64, range: i32, bones: *const Bone, n: u3
         }
     }
     drop(lock);
+    let original_started = Instant::now();
     let rc = original(this, h, range, out.as_ptr(), n);
+    let original_us = original_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+    let callback_us = call_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+    CALLBACKS[s].fetch_add(1, Relaxed);
+    update_max(&MAX_ORIGINAL_US[s], original_us);
+    update_max(&MAX_CALLBACK_US[s], callback_us);
     if rc == 0 {
         COUNT[s].fetch_add(1, Relaxed);
     }
@@ -342,6 +453,13 @@ unsafe extern "C" fn init(_: P, ctx: P) -> i32 {
     let Ok(addr) = socket.local_addr() else {
         return 0;
     };
+    let Ok(live) = pc_status::Live::start(
+        &dir(),
+        &format!("pid={} ready driver_build={BUILD}", std::process::id()),
+    ) else {
+        report("status-error");
+        return 0;
+    };
     let api = table::<Input005>(input);
     if !connect(api, true) {
         report(&format!("unsupported-layout{}", callback_owner(api)));
@@ -349,23 +467,46 @@ unsafe extern "C" fn init(_: P, ctx: P) -> i32 {
     }
     API.store(ptr::from_ref(api) as usize, Release);
     PROPS.store(props as usize, Release);
-    if let Ok(mut stream) = STREAM.lock() {
+    if let Ok(mut stream) = STREAM.try_lock() {
         *stream = Some(Stream {
             socket,
+            live,
+            discovery: Discovery::default(),
+            owner: (0, String::new()),
             last: Instant::now(),
             packets: 0,
             mode: 0,
             flags: 0,
             previous: COUNT.each_ref().map(|v| v.load(Relaxed)),
         });
+    } else {
+        let _ = connect(api, false);
+        API.store(0, Release);
+        PROPS.store(0, Release);
+        report("stream-busy");
+        return 0;
     }
     let _ = fs::write(dir().join("port.txt"), addr.port().to_string());
-    report("ready");
+    report(&format!("ready driver_build={BUILD} mapped=1"));
     0
 }
-unsafe extern "C" fn frame(_: P) {
-    let Ok(mut s) = STREAM.try_lock() else { return };
+unsafe extern "C" fn frame(this: P) {
+    let started = Instant::now();
+
+    FRAME_CALLS.fetch_add(1, Relaxed);
+    frame_inner(this);
+    update_max(
+        &MAX_FRAME_US,
+        started.elapsed().as_micros().min(u64::MAX as u128) as u64,
+    );
+}
+unsafe fn frame_inner(_: P) {
+    let Ok(mut s) = STREAM.try_lock() else {
+        FRAME_SKIPPED.fetch_add(1, Relaxed);
+        return;
+    };
     let Some(s) = s.as_mut() else { return };
+    s.live.stage(1);
     let mut buf = [0u8; 1993];
     let mut newest = None;
     for _ in 0..16 {
@@ -408,6 +549,7 @@ unsafe extern "C" fn frame(_: P) {
         }
     }
     if s.last.elapsed().as_millis() < 350 {
+        s.live.stage(0);
         return;
     }
     let now = Instant::now();
@@ -415,9 +557,18 @@ unsafe extern "C" fn frame(_: P) {
     s.last = now;
     let p = PROPS.load(Acquire) as P;
     if p.is_null() {
+        s.live.stage(0);
         return;
     }
-    let ids = controller::ids(p);
+    let ids = s.discovery.refresh(OBSERVED.swap(0, Relaxed), |mask| {
+        s.live.stage(2);
+        let start = Instant::now();
+        let roles = controller::candidates(p, mask);
+        update_max(&MAX_PROPERTIES_US, start.elapsed().as_micros() as u64);
+        QUERIES.fetch_add(mask.count_ones() as u64, Relaxed);
+        roles
+    });
+    s.live.stage(3);
     let counts = COUNT.each_ref().map(|v| v.load(Relaxed));
     let mut submitted = 0u8;
     let mut hz = [-1.; 2];
@@ -440,12 +591,23 @@ unsafe extern "C" fn frame(_: P) {
     let received = (active[0] as u8) | ((active[1] as u8) << 1);
     let synced = received & submitted;
     let input = API.load(Acquire) as *const Input005;
-    let owner = if input.is_null() {
-        String::new()
-    } else {
-        callback_owner(&*input)
-    };
-    report(&format!("ready devices={ids:?} active={active:?} received={received} synced={synced} packets={} mode={} hands={} seen={} id={} submitted={counts:?} left_hz={:.2} right_hz={:.2}{owner}",s.packets,s.mode,s.flags,SEEN.load(Relaxed),LAST_ID.load(Relaxed),hz[0],hz[1]));
+    if let Some(api) = input.as_ref() {
+        let address = api.update_skeleton.load(Acquire);
+        if address != s.owner.0 {
+            s.live.stage(5);
+            s.owner = (address, callback_owner(api));
+            s.live.stage(3);
+        }
+    }
+    let owner = &s.owner.1;
+    let callback_total = CALLBACKS.each_ref().map(|v| v.load(Relaxed));
+    let callback_max = MAX_CALLBACK_US.each_ref().map(|v| v.load(Relaxed));
+    let original_max = MAX_ORIGINAL_US.each_ref().map(|v| v.load(Relaxed));
+    let status = format!("pid={} ready devices={ids:?} active={active:?} received={received} synced={synced} packets={} mode={} hands={} seen={} id={} submitted={counts:?} left_hz={:.2} right_hz={:.2} driver_build={BUILD} frame_calls={} skipped={} frame_max_us={} property_max_us={} properties={} callback_calls={callback_total:?} callback_max_us={callback_max:?} original_max_us={original_max:?}{owner}",
+        std::process::id(),s.packets,s.mode,s.flags,SEEN.load(Relaxed),LAST_ID.load(Relaxed),hz[0],hz[1],
+        FRAME_CALLS.load(Relaxed),FRAME_SKIPPED.load(Relaxed),MAX_FRAME_US.load(Relaxed),MAX_PROPERTIES_US.load(Relaxed),QUERIES.load(Relaxed));
+    s.live.publish(&status);
+    s.live.stage(0);
 }
 unsafe extern "C" fn cleanup(_: P) {
     PROPS.store(0, Release);
@@ -456,7 +618,11 @@ unsafe extern "C" fn cleanup(_: P) {
     if !api.is_null() {
         let _ = connect(&*api, false);
     }
-    if let Ok(mut s) = STREAM.lock() {
+    OBSERVED.store(0, Relaxed);
+    if let Ok(mut s) = STREAM.try_lock() {
+        if let Some(s) = s.as_ref() {
+            s.live.stage(4);
+        }
         *s = None;
         for pose in &POSE {
             pose.publish(None);

@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 mod interpolate;
+#[path="../src/curl/pc_status.rs"]
+mod pc_status;
 mod pairing;
 // SteamVR starts this receiver without opening the control panel.
 use pairing::{dir, load};
@@ -29,17 +31,8 @@ fn active(root: &Path) -> Option<u16> {
     if !root.join("auto.enabled").exists() {
         return None;
     }
-    let s = root.join("status.txt");
-    if fs::metadata(&s)
-        .ok()?
-        .modified()
-        .ok()?
-        .elapsed()
-        .ok()?
-        .as_secs()
-        > 4
-        || !fs::read_to_string(s).ok()?.contains(" ready")
-    {
+    let (state,age) = pc_status::read(root).ok()?;
+    if age >= 5000 || !state.contains(" ready") {
         return None;
     }
     fs::read_to_string(root.join("port.txt"))

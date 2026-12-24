@@ -185,16 +185,16 @@ fn relay_rate(rates: &str, link: bool) -> Option<f32> {
 }
 impl Monitor {
     fn read(dir: &Path, counters: &mut SubmissionCounters) -> Self {
-        let dp = dir.join("status.txt");
+        let (drv, age) = pc_status::read(dir).unwrap_or_else(|_| (String::new(), u64::MAX));
         let rp = dir.join("rates.txt");
         let relay = snapshot(&dir.join("auto-status.txt"));
-        let drv = snapshot(&dp);
+
         let rates = snapshot(&rp);
         let enabled = dir.join("auto.enabled").exists();
         let driver = dir
             .join("framecurl_link/bin/win64/driver_framecurl_link.dll")
             .is_file();
-        let running = fresh(&dp, 5) && drv.contains(" ready devices=");
+        let running = age < 5000 && drv.contains(" ready devices=");
         let paired = dir.join("peer.bin").is_file();
         let installed = reg().is_ok();
         let issue = if !installed {
@@ -222,7 +222,7 @@ impl Monitor {
             && driver
             && relay.contains(" connected ")
             && current_rates;
-        let (mut received, mut hands) = counters.read(&drv, link && fresh(&dp, 2), Instant::now());
+        let (mut received, mut hands) = counters.read(&drv, link && age < 2000, Instant::now());
         let hz = relay_rate(&rates, link);
         if link && direct.is_some() {
             // A fresh zero-hand heartbeat takes priority over the older driver
@@ -245,7 +245,7 @@ impl Monitor {
             hands,
             received,
             hz,
-            hand_hz: hand_rates(&drv, link && fresh(&dp, 1), received),
+            hand_hz: hand_rates(&drv, link && age < 1000, received),
             direct,
             gaps: ["held_ticks=", "expirations=", "max_gap_ms="]
                 .map(|key| get(&rates, key).parse().unwrap_or(0)),
@@ -688,6 +688,7 @@ struct Desk {
     next: Instant,
     notice: Option<(String, C, Instant)>,
     busy: Option<Receiver<headset::Event>>,
+    copy_pending: Option<Receiver<String>>,
     password: credentials::Secret,
     identity: Option<Ipv4Addr>,
     save: bool,
@@ -1420,9 +1421,16 @@ impl Desk {
                     lines.push(format!(
                         "Relay held_ticks={held} expirations={expired} max_gap_ms={gap}"
                     ));
-                    lines.extend(self.log.iter().cloned());
-                    ui.ctx().copy_text(lines.join("\r\n"));
-                    self.note("日志已复制。", GREEN);
+                    let history = self.log.clone();
+                    let (tx, rx) = mpsc::channel();
+                    self.copy_pending = Some(rx);
+                    let ctx = ui.ctx().clone();
+                    thread::spawn(move || {
+                        lines.extend(driver_info::snapshot_lines());
+                        lines.extend(history);
+                        let _ = tx.send(lines.join("\r\n"));
+                        ctx.request_repaint();
+                    });
                 }
                 if ui
                     .add_enabled_ui(self.busy.is_none(), |ui| {
@@ -1505,6 +1513,16 @@ impl Desk {
 impl eframe::App for Desk {
     fn update(&mut self, ctx: &e::Context, _: &mut eframe::Frame) {
         self.tick();
+        if let Some(rx) = self.copy_pending.take() {
+            match rx.try_recv() {
+                Ok(text) => {
+                    ctx.copy_text(text);
+                    self.note("日志已复制。", GREEN);
+                }
+                Err(mpsc::TryRecvError::Empty) => self.copy_pending = Some(rx),
+                Err(mpsc::TryRecvError::Disconnected) => self.note("没有可用的插件记录。", AMBER),
+            }
+        }
         if self.busy.is_some() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(e::ViewportCommand::CancelClose);
             self.note("请等待当前操作结束。", AMBER);
@@ -1866,6 +1884,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
                 next: Instant::now(),
                 notice: None,
                 busy: None,
+                copy_pending: None,
                 restart: if demo_restart {
                     Some((true, false, mpsc::channel().0))
                 } else {

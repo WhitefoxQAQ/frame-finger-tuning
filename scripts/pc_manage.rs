@@ -79,7 +79,7 @@ impl Cache {
             return State::Cleanup;
         }
         if self.state == State::Current && driver_running {
-            let status = fs::read_to_string(root.join("status.txt")).unwrap_or_default();
+            let status = pc_status::read(root).unwrap_or_default().0;
             if !status.contains("synced=") || restart_pending(root, &status) {
                 return State::Restart;
             }

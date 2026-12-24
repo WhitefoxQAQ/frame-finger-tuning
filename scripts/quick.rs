@@ -1,6 +1,8 @@
 //! GUI and command-line launcher. Windows launcher. The GUI and the legacy OpenSSH CLI share the same payload.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod autostart;
+#[path="../src/curl/pc_status.rs"]
+mod pc_status;
 mod credentials;
 mod desktop;
 mod discovery;
@@ -134,6 +136,7 @@ fn pc_setup_logged(remove: bool, log: impl Fn(String)) -> io::Result<()> {
         // DLL may differ from the one in this installer.
         if !dll.try_exists()? || (!dll.is_symlink() && fs::remove_file(&dll).is_ok()) {
             fs::remove_file(&manifest)?;
+            let _ = fs::remove_file(pc_dir()?.join("status.live"));
             for d in ["bin/win64", "bin", ""] {
                 let _ = fs::remove_dir(root.join(d));
             }
@@ -297,7 +300,7 @@ fn run() -> io::Result<()> {
         println!(
             "{}\n{}",
             reg()?.display(),
-            fs::read_to_string(pc_dir()?.join("status.txt"))?
+            pc_status::read(&pc_dir()?)?.0
         );
         return Ok(());
     }
@@ -308,7 +311,7 @@ fn run() -> io::Result<()> {
     if args[1] != "--cli" {
         return Err(io::Error::other("未知参数"));
     }
-    println!("Frame 指尖调校   |   连续手骨 Release   1.1.2 · 100 Hz\n\n1  头显端安装或升级，保留现有校准\n2  查询驱动状态\n3  恢复原生手骨，保留调校面板\n4  头显端回退版本，首次安装则卸载\n\n5  安装电脑端 SteamVR 配套驱动\n6  临时手动同步（仅排障）\n7  取消注册电脑端驱动\n8  查询电脑端状态\n9  配对并启用自动同步（推荐，仅首次需要）\n10  关闭自动同步并解除配对\n11  仅暂停电脑端自动同步\n12  恢复自动同步\n0  退出\n");
+    println!("Frame 指尖调校   |   连续手骨  {} · 100 Hz\n\n1  头显端安装或升级，保留现有校准\n2  查询驱动状态\n3  恢复原生手骨，保留调校面板\n4  头显端回退版本，首次安装则卸载\n\n5  安装电脑端 SteamVR 配套驱动\n6  临时手动同步（仅排障）\n7  取消注册电脑端驱动\n8  查询电脑端状态\n9  配对并启用自动同步（推荐，仅首次需要）\n10  关闭自动同步并解除配对\n11  仅暂停电脑端自动同步\n12  恢复自动同步\n0  退出\n",env!("CARGO_PKG_VERSION"));
     let action = match ask("请选择 [0] > ")?.as_str() {
         "1" => "install",
         "2" => "status",
@@ -335,7 +338,7 @@ fn run() -> io::Result<()> {
             );
             println!(
                 "{}",
-                fs::read_to_string(pc_dir()?.join("status.txt"))
+                pc_status::read(&pc_dir()?).map(|v|v.0)
                     .unwrap_or_else(|_| "尚未读取到驱动状态。".into())
             );
             return Ok(());

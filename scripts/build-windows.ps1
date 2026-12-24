@@ -8,7 +8,7 @@ if (-not $HeadsetPackage) {
 }
 $package = (Resolve-Path -LiteralPath $HeadsetPackage).Path
 if (-not (Test-Path -LiteralPath $package -PathType Leaf)) { throw 'Missing headset archive.' }
-$keys = @('CARGO_TARGET_DIR','CARGO_ENCODED_RUSTFLAGS','RUSTFLAGS','FRAME_BUNDLE','FRAME_SHA','FRAME_RELEASE','FRAME_PC_DRIVER','FRAME_AUTO')
+$keys = @('CARGO_TARGET_DIR','CARGO_ENCODED_RUSTFLAGS','RUSTFLAGS','FRAME_BUNDLE','FRAME_SHA','FRAME_RELEASE','FRAME_PC_DRIVER','FRAME_AUTO','FRAME_DRIVER_BUILD')
 $saved = @{}
 foreach ($key in $keys) { $saved[$key] = [Environment]::GetEnvironmentVariable($key,'Process') }
 function Confirm-FrameBuildStep([string]$Name) {
@@ -31,6 +31,8 @@ try {
     } finally { $sha.Dispose() }
     $env:FRAME_PC_DRIVER = Join-Path $dist 'driver_framecurl_link.dll'
     $env:FRAME_AUTO = Join-Path $env:CARGO_TARGET_DIR 'release/FrameCurlAuto.exe'
+    $env:FRAME_DRIVER_BUILD = (cargo metadata --offline --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+    if (-not $env:FRAME_DRIVER_BUILD) { throw 'Missing PC driver build version' }
     rustc --edition 2021 --crate-type cdylib -C opt-level=2 -C panic=abort -C strip=symbols src/curl/pc.rs -o "$env:FRAME_PC_DRIVER"
     Confirm-FrameBuildStep 'PC driver'
     cargo build --offline --locked --release --bin FrameCurlAuto
