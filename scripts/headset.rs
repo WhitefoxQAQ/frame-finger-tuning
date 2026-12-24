@@ -43,6 +43,7 @@ pub enum Event {
     Candidate(String),
     Restart {
         streaming: bool,
+        blocked: bool,
         decision: Sender<bool>,
     },
     Done(Result<&'static str>),
@@ -61,6 +62,16 @@ fn diagnostic(line: &[u8]) -> Option<String> {
     let task = match key {
         "wait-steam" => "Waiting for SteamVR service",
         "wait-remove" => "Waiting for driver removal",
+        "blocked" => "SteamVR safe mode blocked frame_finger_correction",
+        "unblock" => "Re-enable this headset driver only",
+        "restore-block" => "Restore previous driver block",
+        "wait-stable" => "Checking driver and app heartbeats for 12 seconds",
+        "past-watchdog" => "Previous SteamVR watchdog timeout in frame_finger_correction",
+        "slow-devices" => "Slow SteamVR device update",
+        "slow-routing" => "Slow controller routing",
+        "slow-owners" => "Slow plugin check",
+        "slow-meters" => "Slow meter update",
+        "slow-inputs" => "Slow input update",
         "wait-panel" => "Waiting for app heartbeat",
         "wait-status" => "Waiting for fresh driver status",
         "wait-link" => "Waiting for skeleton hook",
@@ -209,6 +220,7 @@ fn diagnostic(line: &[u8]) -> Option<String> {
                 | "cleanup"
                 | "dashboard"
                 | "restore"
+                | "safe-mode"
                 | "verify"
                 | "restart"
                 | "start"
@@ -225,14 +237,14 @@ fn diagnostic(line: &[u8]) -> Option<String> {
             return None;
         }
         let names = ["index", "middle", "ring", "pinky"];
-        let fallback = names
+        let native = names
             .into_iter()
             .enumerate()
             .filter(|(j, _)| code & (1 << j) != 0)
             .map(|(_, n)| n)
             .collect::<Vec<_>>()
             .join(",");
-        return Some(format!("Frame · {task} native fallback=[{fallback}]"));
+        return Some(format!("Frame · {task} native curl=[{native}]"));
     }
     if key.starts_with("bind-") {
         if !(1..=64).contains(&code) || !(1..=64).contains(&ms) {
@@ -300,7 +312,7 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         });
     }
     if key == "smoothing" {
-        return (0..=100)
+        return (0..=200)
             .contains(&code)
             .then(|| format!("Frame · {task} [{code}%]"));
     }
@@ -656,6 +668,7 @@ fn problem(code: &str) -> &'static str {
         "dashboard" => {
             "头显面板注册或启用失败。请在头显上更新 SteamOS 和 SteamVR，重启头显后重试。"
         }
+        "safe-mode" => "头显 SteamVR 仍在阻止本驱动。请检查执行日志，暂勿重复安装。",
         "verify" => "头显启动验证超时。请在头显上更新 SteamOS 和 SteamVR，重启头显后重试。",
         "restart" => "头显 SteamVR 重启失败。请重启头显后重试。",
         "path" => "插件路径含链接或其他应用文件，已停止清理。",
@@ -793,6 +806,7 @@ fn confirm_install(
     installing: bool,
     current: bool,
     streaming: bool,
+    blocked: bool,
     tx: &Sender<Event>,
 ) -> Result<bool> {
     if !installing || current {
@@ -801,6 +815,7 @@ fn confirm_install(
     let (decision, answer) = std::sync::mpsc::channel();
     tx.send(Event::Restart {
         streaming,
+        blocked,
         decision,
     })
     .map_err(|_| CANCELLED)?;
@@ -845,15 +860,29 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     } else {
         PENDING
     };
+    if before["blocked"] == true && installing {
+        step(
+            tx,
+            "检测到 SteamVR 安全模式封锁。确认安装后仅尝试恢复本驱动。",
+        );
+    }
     let skip_head = installing && before["current"] == true;
-    let mut approved = confirm_install(installing, skip_head, before["stream"] == true, tx)?;
+    let mut approved = confirm_install(
+        installing,
+        skip_head,
+        before["stream"] == true,
+        before["blocked"] == true,
+        tx,
+    )?;
     if typed && login.save && action != "uninstall" {
         credentials::save(&name, USER, &connection.fingerprint, &login.pw).map_err(|_| VAULT)?;
         step(tx, "凭据已保存到当前 Windows 账户。")
     }
     drop(login);
     if action == "query" {
-        return Ok(if before["repair"] == true {
+        return Ok(if before["blocked"] == true {
+            "头显 SteamVR 已阻止本驱动。点击安装或升级可尝试恢复。"
+        } else if before["repair"] == true {
             "发现旧版或残留文件，请点击安装按钮以清理并重装。"
         } else if before["version"] == "none" {
             "头显未安装，可直接点击一键安装。"
@@ -1056,22 +1085,24 @@ mod tests {
     #[test]
     fn restart_is_opt_in_only_for_a_real_headset_install() {
         let (tx, rx) = std::sync::mpsc::channel();
-        assert_eq!(confirm_install(false, false, true, &tx), Ok(false));
-        assert_eq!(confirm_install(true, true, true, &tx), Ok(false));
+        assert_eq!(confirm_install(false, false, true, false, &tx), Ok(false));
+        assert_eq!(confirm_install(true, true, true, false, &tx), Ok(false));
         assert!(rx.try_recv().is_err());
         for active in [false, true] {
             for reply in [None, Some(false), Some(true)] {
                 let worker = tx.clone();
                 let join =
-                    std::thread::spawn(move || confirm_install(true, false, active, &worker));
+                    std::thread::spawn(move || confirm_install(true, false, active, true, &worker));
                 let Event::Restart {
                     streaming,
+                    blocked,
                     decision,
                 } = rx.recv().unwrap()
                 else {
                     panic!()
                 };
                 assert_eq!(active, streaming);
+                assert!(blocked);
                 if let Some(v) = reply {
                     decision.send(v).unwrap();
                 }
@@ -1086,6 +1117,31 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn safe_mode_logs_are_specific() {
+        assert!(diagnostic(b"FFT1 wait-stable 0 1000 ok")
+            .unwrap()
+            .contains("12 seconds"));
+        assert!(diagnostic(b"FFT1 blocked 1 0 failed")
+            .unwrap()
+            .contains("safe mode"));
+        assert!(diagnostic(b"FFT1 past-watchdog 0 11320 ok")
+            .unwrap()
+            .contains("11320"));
+        assert!(diagnostic(b"FFT1 slow-routing 0 180 ok").is_some());
+        assert!(diagnostic(b"FFT1 manager 1 0 safe-mode").is_some());
+        assert_ne!(problem("safe-mode"), problem("verify"));
+    }
+    #[test]
+    fn smoothing_range_in_diagnostics() {
+        for percent in [0, 75, 100, 101, 200] {
+            let line = format!("FFT1 smoothing {percent} 0 ok");
+            assert!(diagnostic(line.as_bytes())
+                .unwrap()
+                .ends_with(&format!("[{percent}%]")));
+        }
+        assert!(diagnostic(b"FFT1 smoothing 201 0 ok").is_none());
     }
     #[test]
     fn logs_ignore_untrusted_output_and_handle_split_lines() {

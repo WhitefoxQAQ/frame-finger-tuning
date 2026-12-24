@@ -1,5 +1,6 @@
 #pragma once
 #include <sys/mman.h>
+#include "finger-smoothing.hpp"
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -16,7 +17,7 @@
 namespace live_meter {
 using Clock=std::chrono::steady_clock;
 inline uint64_t stamp(){return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();}
-struct Window{int enabled=1,low=0,high=1000;bool valid()const{return (enabled==0||enabled==1)&&low>=0&&low<=900&&high>=250&&high<=1000&&high>=low+50;}};
+struct Window{int enabled=1,low=0,high=1000,dynamic=0;bool valid()const{return (enabled==0||enabled==1)&&low>=0&&low<=900&&high>=250&&high<=1000&&high>=low+50;}};
 using Config=std::array<Window,2>;
 inline constexpr std::array<int,3> origin{{-16,-2,25}};
 struct Zones{int enabled=1;std::array<int,3> centre=origin;};
@@ -41,17 +42,24 @@ inline bool saveZones(const std::string& file,const ZoneConfig& cfg){
  if(ok&&!std::rename(tmp.c_str(),file.c_str()))return true;
  unlink(tmp.c_str());return false;
 }
-inline Config read(const std::string& path){
+inline Config read(const std::string& path,bool bumper=false){
  std::ifstream f(path);std::string tag;Config c{};
- if(!(f>>tag)||tag!="FRAME_THUMB_1")return {};
- for(auto& w:c)if(!(f>>w.enabled>>w.low>>w.high)||!w.valid())return {};
- if(f>>tag)return {};
+ Config defaults{};
+ if(bumper)for(auto& w:defaults)w.low=200;
+ if(!(f>>tag)||tag!=(bumper?"FRAME_BUMPER_1":"FRAME_THUMB_1"))return defaults;
+ for(auto& w:c){
+  if(!(f>>w.enabled))return defaults;
+  if(bumper&&(!(f>>w.dynamic)||w.dynamic<0||w.dynamic>1))return defaults;
+  if(!(f>>w.low>>w.high)||!w.valid())return defaults;
+ }
+ if(f>>tag)return defaults;
  return c;
 }
-inline bool save(const std::string& path,const Config& c){
+inline bool save(const std::string& path,const Config& c,bool bumper=false){
  if(!c[0].valid()||!c[1].valid())return false;
  auto tmp=path+".tmp-XXXXXX";int fd=mkstemp(tmp.data());if(fd<0)return false;
- std::ostringstream s;s<<"FRAME_THUMB_1";for(auto w:c)s<<" "<<w.enabled<<" "<<w.low<<" "<<w.high;
+ std::ostringstream s;s<<(bumper?"FRAME_BUMPER_1":"FRAME_THUMB_1");
+ for(auto w:c){s<<" "<<w.enabled;if(bumper)s<<" "<<w.dynamic;s<<" "<<w.low<<" "<<w.high;}
  auto body=s.str()+"\n";bool ok=write(fd,body.data(),body.size())==static_cast<ssize_t>(body.size());
  if(close(fd)!=0)ok=false;
  if(ok&&!std::rename(tmp.c_str(),path.c_str()))return true;
@@ -68,15 +76,36 @@ inline bool learn(Window& w,std::vector<int> v,bool full){
  w=fresh;return true;
 }
 // Shared local data page. The writer never waits for a dashboard reader.
-struct Page{uint64_t seq,at,visibleUntil,painted,lastAge,draws;int values[74];uint32_t smoothingPlusOne, spreadPlusOne, spreadDeadzonePlusOne, spreadModePlusOne;};
-using Samples=std::array<int,74>;
+// v6 adds filtered pad levels (74..77) and travel (78..81), in
+// left/right pairs. Never reinterpret the controls of a v5 page.
+constexpr unsigned sampleCount=82;
+struct Page{uint64_t seq,at,visibleUntil,painted,lastAge,draws;int values[sampleCount];uint32_t smoothingPlusOne, spreadPlusOne, spreadDeadzonePlusOne, spreadModePlusOne;};
+using Samples=std::array<int,sampleCount>;
+// Keep drawing, pointer targets and partial texture uploads aligned.
+inline constexpr int rowTop(int finger){return 148+finger*98;}
+// Both channels are raw normalized scalars. Never learn a pad from the
+// combined index meter or from the native curl estimate.
+inline int indexPad(const Samples& values,unsigned side,bool bumper){
+ return values[bumper?64+5*side:72+side];
+}
+inline int indexOutput(const Samples& values,unsigned side,bool bumper){
+ return values[74+2*side+unsigned(bumper)];
+}
+inline int padMaximum(std::vector<int> values,int low){
+ if(values.size()<8)return 0;
+ std::sort(values.begin(),values.end());
+ const int middle=values[values.size()/2];
+ if(values[values.size()*4/5]-values[values.size()/5]>150||
+    middle<250||middle>1000||middle<low+200)return 0;
+ return middle;
+}
 class Bus{
  Page* p=nullptr;
 public:
  Bus(){
   const auto* runtime=std::getenv("XDG_RUNTIME_DIR");
   std::string path=runtime&&*runtime?runtime:("/run/user/"+std::to_string(getuid()));
-  path+="/frame-finger-meters-v5";
+  path+="/frame-finger-meters-v6";
   int fd=open(path.c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
   if(fd<0)return;
   struct stat st{};
@@ -92,7 +121,7 @@ public:
  // Zero means no panel has published a value. The driver also reads the saved
  // setting at startup, so a hidden dashboard does not need to stay visible.
  void setSmoothing(unsigned percent){
-  if(p&&percent<=100)__atomic_store_n(&p->smoothingPlusOne,percent+1,__ATOMIC_RELEASE);
+  if(p&&percent<=finger_smoothing::maximum)__atomic_store_n(&p->smoothingPlusOne,percent+1,__ATOMIC_RELEASE);
  }
  unsigned smoothing()const{return p?__atomic_load_n(&p->smoothingPlusOne,__ATOMIC_ACQUIRE):0;}
  void setSpread(unsigned percent){

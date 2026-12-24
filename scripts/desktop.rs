@@ -698,7 +698,7 @@ struct Desk {
     disabled: bool,
     log: VecDeque<String>,
     opened: Instant,
-    restart: Option<(bool, mpsc::Sender<bool>)>,
+    restart: Option<(bool, bool, mpsc::Sender<bool>)>,
     confirm: Option<&'static str>,
     preview: Option<PathBuf>,
     frames: usize,
@@ -1020,10 +1020,11 @@ impl Desk {
             match event {
                 Event::Restart {
                     streaming,
+                    blocked,
                     decision,
                 } => {
                     self.record("等待确认重启头显 SteamVR。");
-                    self.restart = Some((streaming, decision));
+                    self.restart = Some((streaming, blocked, decision));
                 }
                 Event::Detail(s) => self.record(&s),
                 Event::Owner(s) => self.owner_notice(s),
@@ -1619,7 +1620,7 @@ impl eframe::App for Desk {
                         );
                     });
             });
-        if let Some((streaming, _)) = &self.restart {
+        if let Some((streaming, blocked, _)) = &self.restart {
             let mut answer =
                 if ctx.input(|i| i.key_pressed(e::Key::Escape) || i.viewport().close_requested()) {
                     Some(false)
@@ -1647,6 +1648,14 @@ impl eframe::App for Desk {
                         17.,
                         TEXT,
                     );
+                    if *blocked {
+                        label(
+                            ui,
+                            "检测到 SteamVR 安全模式封锁。确认安装后仅尝试恢复本驱动。",
+                            16.,
+                            AMBER,
+                        );
+                    }
                     if *streaming {
                         label(ui, "串流正在进行，继续会断开本次连接。", 16., AMBER);
                     }
@@ -1661,7 +1670,7 @@ impl eframe::App for Desk {
                     });
                 });
             if let Some(value) = answer {
-                if let Some((_, reply)) = self.restart.take() {
+                if let Some((_, _, reply)) = self.restart.take() {
                     let _ = reply.send(value);
                 }
             }
@@ -1858,7 +1867,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
                 notice: None,
                 busy: None,
                 restart: if demo_restart {
-                    Some((true, mpsc::channel().0))
+                    Some((true, false, mpsc::channel().0))
                 } else {
                     None
                 },

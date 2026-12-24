@@ -416,6 +416,13 @@ int main(int argc,char** argv){
     const auto showReqPath=directory+"/show-panel.req";
     int thumbCapture=0,thumbDone=0,singleRow=-1;
     int maxRow=-1;
+    bool learnBumper=false,zeroBumper=false;
+    const auto bumperPath=directory+"/bumper-calibration.txt";
+    auto bumpers=live_meter::read(bumperPath,true);
+    auto saveBumpers=[&](const live_meter::Config& next){
+        if(!live_meter::save(bumperPath,next,true))return false;
+        bumpers=next;return true;
+    };
     int zeroCount=-1,fullCount=-1;
     unsigned zeroDone=0,zeroPrior=0;
     std::string zeroMiss,fullMiss;
@@ -441,7 +448,7 @@ int main(int argc,char** argv){
         int& value=fan?spreadAmount:smoothing;
         int& saved=fan?savedSpread:savedSmoothing;
         if(saved==value)return;
-        if(finger_smoothing::save(fan?spreadPath:smoothingPath,value))saved=value;
+        if(finger_smoothing::save(fan?spreadPath:smoothingPath,value,finger_smoothing::limit(fan)))saved=value;
         else{
             value=saved;
             if(fan)meterBus.setSpread(saved);else meterBus.setSmoothing(saved);
@@ -489,20 +496,32 @@ int main(int argc,char** argv){
         return profile.requested&&betaStatus.valid&&betaStatus.on&&(betaStatus.witnessed&gripFingers);
     };
     const auto finishFullTouch=[&]{
+        if(learnBumper&&maxRow>=0){
+            const int side=maxRow/4;
+            auto updated=bumpers;
+            auto& pad=updated[side];
+            const auto& samples=fullTouchSamples[maxRow];
+            const bool ok=zeroBumper?live_meter::learn(pad,samples,false):
+                live_meter::padMaximum(samples,pad.low)>0&&live_meter::learn(pad,samples,true);
+            if(!ok)toast(chinese?cj("肩键读数不稳或行程不足，保留原值。","肩ボタンの値が不安定か範囲不足です。元の値を保持します。"):"Bumper unstable or too little range. Previous value kept.");
+            else if(!saveBumpers(updated))toast(chinese?cj("肩键设置保存失败。","肩ボタンの保存に失敗しました。"):"Bumper save failed.");
+            else toast(missName(side*5+1)+(zeroBumper?
+                (chinese?cj(" · 肩键死区 "," · 肩ボタン不感帯 "):" · Bumper deadzone "):
+                (chinese?cj(" · 肩键满触 "," · 肩ボタン最大 "):" · Bumper max "))+
+                std::to_string(((zeroBumper?pad.low:pad.high)+5)/10)+"%"+
+                (spreadDz?"":chinese?cj(" · 开合需开启「死区+满触」"," · 開きには「不感帯+最大」をオン"):" · Enable Deadzone + Max for spread"));
+            return;
+        }
         auto next=profile;
         unsigned count=0,mask=(thumbDone&1?1u:0u)|(thumbDone&2?32u:0u);
         for(unsigned row=0;row<8;++row){
             if(maxRow>=0&&int(row)!=maxRow)continue;
             auto& samples=fullTouchSamples[row];
-            if(samples.size()<8)continue;
-            auto middle=samples.begin()+samples.size()/2;
-            std::sort(samples.begin(),samples.end());
-            if(samples[samples.size()*4/5]-samples[samples.size()/5]>150)continue;
-            const double measured=*middle/1000.;
             const auto& finger=profile.fingers[row];
             const double lower=finger.dynamic&&touchSamples[row].cutoff>=0?
                 touchSamples[row].cutoff/1000.:finger.threshold;
-            if(measured<.25||measured+1e-6<lower+.20)continue;
+            const double measured=live_meter::padMaximum(samples,int(std::lround(lower*1000)))/1000.;
+            if(measured==0)continue;
             next.fingers[row].selected=true;next.fingers[row].fullTouch=measured;mask|=1u<<(row/4*5+1+row%4);
             ++count;
         }
@@ -515,7 +534,9 @@ int main(int argc,char** argv){
         profile=next;++profileRevision;
         count+=__builtin_popcount(static_cast<unsigned>(thumbDone));
         if(maxRow>=0){
-            message=missName(maxRow/4*5+1+maxRow%4)+(count?(chinese?cj(" · 满触已保存"," · 最大値を保存しました"):" · Max saved"):(chinese?cj(" · 读数不稳或行程不足，请重试"," · 入力が不安定か範囲不足です。再試行してください"):" · Retry, unstable or short range"));
+            message=missName(maxRow/4*5+1+maxRow%4)+(maxRow%4==0?(chinese?cj(" · 扳机"," · トリガー"):" · Trigger"):"")+(count?(chinese?cj(" · 满触已保存"," · 最大値を保存しました"):" · Max saved"):(chinese?cj(" · 读数不稳或行程不足，请重试"," · 入力が不安定か範囲不足です。再試行してください"):" · Retry, unstable or short range"));
+            if(count&&maxRow%4==0&&!spreadDz)message+=chinese?cj(" · 开合需开启「死区+满触」"," · 開きには「不感帯+最大」をオン"):" · Enable Deadzone + Max for spread";
+            toast(message);
             return;
         }
         fullCount=int(count);fullMiss=missing(mask,true);
@@ -616,7 +637,7 @@ int main(int argc,char** argv){
                 if(fullTouchAt&&heartbeatNow>=fullDeadline&&heartbeatNow<fullDeadline+std::chrono::milliseconds(1500)){
                     for(unsigned row=0;row<8;++row){
                         if(maxRow>=0&&int(row)!=maxRow)continue;
-                        auto v=live[(row/4)*16+6+(row%4)*3]; // unfiltered calibration source
+                        auto v=row%4==0?live_meter::indexPad(live,row/4,learnBumper):live[(row/4)*16+6+(row%4)*3];
                         if((betaStatus.witnessed&(1u<<row))&&v>=0)fullTouchSamples[row].push_back(v);
                     }
                 }
@@ -883,12 +904,12 @@ int main(int argc,char** argv){
                     }
                     spreadDz=!spreadDz;
                     meterBus.setSpreadDeadzone(spreadDz);
-                    toast(spreadDz?(chinese?cj("开合使用食指死区。请开启补偿，在精细调节中设置食指死区。","開きに人差し指の不感帯を適用。補正をオンにし、詳細設定で調整します。"):"Spread uses the index deadzone. Enable correction and adjust it in Fine tuning."):
-                        (chinese?cj("开合使用原始电容比例，不受食指死区影响。","開きは生の静電容量の比率を使用します。"):"Spread uses the raw bumper and trigger ratio."));
+                    toast(spreadDz?(chinese?cj("开合使用扳机、肩键各自的死区和满触。请开启补偿。","開きに両ボタンの個別の不感帯と最大値を適用。補正をオンにしてください。"):"Spread uses separate trigger and bumper deadzones and maxima. Enable correction."):
+                        (chinese?cj("开合按电容比例计算，不使用死区和满触。","開きは生の静電容量の比率を使用します。"):"Spread uses the raw bumper and trigger ratio."));
                     dirty=true;break;
                 }
                 if(action==703||action==704){
-                    if(!(effectiveMode()&4))toast(chinese?cj("请先开启五指纯电容。","まず全指の静電容量検出をオンにしてください。"):"Enable all capacitive tracking first.");
+                    if(!(effectiveMode()&4))toast(chinese?cj("请先开启五指映射。","全指のマッピングをオンにしてください。"):"Enable all finger mapping first.");
                     else if(!pairReady())toast(chinese?cj("请先开启补偿，等待手柄输入。","まず補正をオンにして入力を待ってください。"):"Enable correction and wait for controllers.");
                     else if(!separation::wide(separation::ranges(live,0))&&!separation::wide(separation::ranges(live,1)))toast(chinese?cj("请先完成张手和握紧校准，确保两指启用且行程足够。","基本調整を完了し、両指の補正と可動範囲を確認してください。"):"Complete basic setup. Enable both fingers and check their ranges.");
                     else if(action==704&&!pairDraft[0].steps&&!pairDraft[1].steps)toast(chinese?cj("请先采集无名指。","まず薬指を測定してください。"):"Measure the ring finger first.");
@@ -988,10 +1009,10 @@ int main(int argc,char** argv){
                     if(mf&&std::rename(tmp.c_str(),modePath.c_str())==0){
                       curlMode=wanted;
                       std::string label;
-                      if(action==401)label=std::string(chinese?cj("食指和中指  ·  ","人差し指と中指 · "):"Index and middle  ·  ")+((wanted&3)==1?(chinese?cj("纯电容","静電容量"):"Capacitive"):(wanted&3)==2?(chinese?cj("混合","混合"):"Hybrid"):(chinese?cj("原生","標準"):"Native"));
-                      if(action==402)label=(wanted&4)?(chinese?cj("无名指和小拇指已使用电容映射","薬指と小指を静電容量モードにしました"):"Ring and pinky use capacitive mapping"):(chinese?cj("无名指和小拇指已恢复原生","薬指と小指を標準に戻しました"):"Ring and pinky returned to native");
+                      if(action==401)label=std::string(chinese?cj("食指和中指  ·  ","人差し指と中指 · "):"Index and middle  ·  ")+((wanted&3)==1?(chinese?cj("自动","自動"):"Auto"):(wanted&3)==2?(chinese?cj("混合","混合"):"Hybrid"):(chinese?cj("原生","標準"):"Native"));
+                      if(action==402)label=(wanted&4)?(chinese?cj("无名指和小指已自动选择输入","薬指と小指は自動選択です"):"Ring and pinky use automatic input"):(chinese?cj("无名指和小拇指已恢复原生","薬指と小指を標準に戻しました"):"Ring and pinky returned to native");
                       if(action==403)label=(wanted&8)?(chinese?cj("已开启拇指电容估算","親指の推定をオンにしました"):"Thumb estimation on"):(chinese?cj("拇指已恢复原生","親指を標準に戻しました"):"Thumb estimation off");
-                      if(action==708)label=chinese?cj("已选择五指纯电容模式。","全指を静電容量モードにしました。"):"All fingers set to capacitive.";
+                      if(action==708)label=chinese?cj("已开启五指映射，优先使用电容输入。","全指のマッピングを有効化。静電容量を優先します。"):"Mapping on. Capacitive input takes priority.";
                       if(action==404)label=chinese?cj("手骨已恢复原生，保留校准设置","標準の手に戻しました。調整結果は保持されます"):"Native skeleton selected. Calibration retained.";
                       toast(label);
                     }else message=chinese?cj("手骨模式保存失败。","モードを保存できません。"):"Unable to save skeleton mode.";
@@ -1039,6 +1060,9 @@ int main(int argc,char** argv){
                             profile=cleared;++profileRevision;batchResult.reset();thumbDone=0;zeroCount=fullCount=-1;zeroMiss.clear();fullMiss.clear();
                             if(!separation::save(pairPath,{})){message=chinese?cj("八指已重置，分指设置重置失败。","8 本をリセットしましたが、連動補正のリセットに失敗しました。"):"Separation reset failed.";dirty=true;break;}
                             pairCfg={};pairDraft={};
+                            live_meter::Config defaults{};
+                            for(auto& w:defaults)w.low=200;
+                            if(!saveBumpers(defaults)){toast(chinese?cj("肩键重置失败。","肩ボタンのリセットに失敗しました。"):"Bumper reset failed.");break;}
                             if(!saveThumbs({})){message=chinese?cj("八指已重置，拇指重置失败。","8 本をリセットしましたが、親指のリセットに失敗しました。"):"Thumb reset failed.";dirty=true;break;}
                             message=chinese?cj("已重置。食指死区 20%，无名指和小指 25%。","リセット完了。人差し指は 20%、薬指と小指は 25% です。"):
                                 "Reset. Index deadzone 20%, ring and pinky 25%.";
@@ -1053,7 +1077,36 @@ int main(int argc,char** argv){
                     }
                     dirty=true;break;
                 }
+                if(action>=730&&action<=746&&action%10<=6){
+                    const int side=(action-730)/10,op=action%10;
+                    auto updated=bumpers;
+                    auto& w=updated[side];
+                    if(op==4||op==5){
+                        if(!profile.requested||!betaStatus.on||compatVerdict!="active"||!(betaStatus.witnessed&(1u<<(side*4)))){
+                            toast(chinese?cj("请先开启补偿，等待手柄输入。","まず補正をオンにして入力を待ってください。"):"Enable correction and wait for controllers.");
+                            break;
+                        }
+                        if(op==4&&(!w.enabled||!w.dynamic)){
+                            toast(chinese?cj("请先启用肩键并选择动态模式。","肩ボタンを有効にして自動を選択してください。"):"Enable bumper correction and select Auto first.");
+                            break;
+                        }
+                        learnBumper=true;zeroBumper=op==4;
+                        maxRow=side*4;thumbDone=0;fullTouchSamples[maxRow].clear();
+                        fullTouchAt=true;fullDeadline=heartbeatNow+std::chrono::seconds(2);dirty=true;
+                        break;
+                    }
+                    if(op==0)w.enabled=!w.enabled;
+                    else if(op==1)w.dynamic=!w.dynamic;
+                    else {
+                        const int value=op==6?int(std::lround((x-buttonX)*100./buttonWidth))*10:w.low+(op==2?-10:10);
+                        w.low=std::clamp(value,0,std::min(900,w.high-50));w.enabled=1;w.dynamic=0;
+                    }
+                    if(!saveBumpers(updated))toast(chinese?cj("肩键设置保存失败。","肩ボタンの保存に失敗しました。"):"Bumper save failed.");
+                    else toast(chinese?cj("肩键设置已保存。","肩ボタンの設定を保存しました。"):"Bumper settings saved.");
+                    dirty=true;break;
+                }
                 if(action>=220&&action<228){
+                    learnBumper=zeroBumper=false;
                     int row=action-220;
                     if(!profile.requested||!betaStatus.on||!(betaStatus.witnessed&(1u<<row))||compatVerdict!="active"){
                         toast(chinese?cj("请先开启补偿，等待手柄输入。","まず補正をオンにして入力を待ってください。"):"Enable correction and wait for controllers.");
@@ -1068,7 +1121,7 @@ int main(int argc,char** argv){
                         fullTouchAt=false;thumbCapture=0;thumbDone=0;
                         message=chinese?cj("满触校准已取消。","最大値の測定をキャンセルしました。"):"Full-touch calibration cancelled.";
                     }else if(fullTouchReady()&&batchReady()&&compatVerdict=="active"&&!batchPrepareUntil&&pendingLearnId.empty()){
-                        maxRow=-1;for(auto& samples:fullTouchSamples)samples.clear();
+                        learnBumper=zeroBumper=false;maxRow=-1;for(auto& samples:fullTouchSamples)samples.clear();
                         fullTouchAt=true;fullDeadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);startThumb(3,true,fullDeadline);
                     }else message=chinese?cj("请等待补偿就绪，或等当前校准结束。","補正の準備または測定の完了をお待ちください。"):"Wait for correction or calibration to become ready.";
                     dirty=true;break;
@@ -1155,7 +1208,7 @@ int main(int argc,char** argv){
                 bool applied=frame_settings::saveFile(directory+"/beta-live-profile.txt",profile);
                 bool saved=frame_settings::saveFile(path,profile);
                 if(!applied||!saved){profile=priorProfile;frame_settings::saveFile(directory+"/beta-live-profile.txt",profile);frame_settings::saveFile(path,profile);++profileRevision;toast(chinese?cj("设置保存失败，请重试。","保存に失敗しました。再試行してください。"):"Save failed. Try again.");}
-                else if(action==100)toast(profile.requested?(chinese?cj("已开启补偿设置，等待手柄就绪。","補正をオンにしました。入力待ちです。"):"Correction enabled. Waiting for input."):(chinese?cj("补偿已关闭，使用原始电容值。","補正をオフにしました。生の静電容量を使用します。"):"Correction off. Raw input selected."));
+                else if(action==100)toast(profile.requested?(chinese?cj("已开启补偿设置，等待手柄就绪。","補正をオンにしました。入力待ちです。"):"Correction enabled. Waiting for input."):(chinese?cj("补偿已关闭，电容不再校准。","補正をオフにしました。生の静電容量を使用します。"):"Correction off. Capacitive calibration disabled."));
                 else if(action<32){unsigned j=unsigned(action)/4;const auto& f=profile.fingers[j];
                     std::string v=action%4==0?(f.selected?(chinese?cj("补偿已启用","補正オン"):"enabled"):(chinese?cj("补偿已停用","補正オフ"):"disabled")):action%4==1?(f.dynamic?(chinese?cj("学习模式","学習モード"):"learning mode"):(chinese?cj("手动模式","手動モード"):"manual mode")):(chinese?cj("已保存手动死区","手動の不感帯を保存"):"manual deadzone saved");
                     toast(missName(j/4*5+1+j%4)+"  ·  "+v);}
@@ -1207,11 +1260,11 @@ int main(int argc,char** argv){
             if(!onlyMeters){
             guide::action(cr,buttons,700,24,24,210,48,chinese?cj("返回快速校准","簡単設定に戻る"):"Quick setup");
             guide::fit(cr,248,56,122,25,chinese?cj("精细调节","詳細設定"):"Fine tuning");
-            if(curlMode&7)guide::fit(cr,382,54,182,19,chinese?cj("四指 · 自动选择","4 指 · 自動選択"):"Fingers · Auto",.43,.91,.78,true);
+            if(curlMode&7)guide::fit(cr,382,54,182,19,chinese?cj("四指 · 电容优先","4 指 · 静電容量優先"):"Capacitive first",.43,.91,.78,true);
 
             }
             auto button=[&](double x,double y,double w,int action,const std::string& label){
-                const double h=action>=500?35.:action<32||(action>=200&&action<208)||(action>=220&&action<228)?37.:48.;
+                const double h=action>=730&&action<=746?37.:action>=500?35.:action<32||(action>=200&&action<208)||(action>=220&&action<228)?37.:48.;
                 // Hit testing uses the same device coordinates as the Cairo draw call.
                 double hitX=x,hitY=y,hitW=w,hitH=h;
                 cairo_user_to_device(cr,&hitX,&hitY);
@@ -1262,7 +1315,7 @@ int main(int argc,char** argv){
                 const double x=16+side*590,bx=x+221;
                 if(!onlyMeters){
                     cairo_set_source_rgb(cr,.073,.103,.146);
-                    cairo_rectangle(cr,x,108,578,542);cairo_fill(cr);
+                    cairo_rectangle(cr,x,108,578,629);cairo_fill(cr);
                     text(cr,x+14,140,24,side?"RIGHT":"LEFT");
                     guide::fit(cr,x+14,171,182,18,chinese?cj("拇指满触阈值","親指の最大入力値"):"Thumb max threshold",.87,.91,.97);
                     const auto& t=thumbs[side];
@@ -1277,8 +1330,7 @@ int main(int argc,char** argv){
                 const auto ip=live[j+3],spread=live[j+4];
                 auto name=chinese?cj("拇指末节","親指先"):"Thumb IP";
                 guide::fit(cr,x+116,137,126,16,std::string(name)+" "+percent(ip),.38,.94,.78);
-                guide::fit(cr,x+246,137,108,16,std::string(chinese?cj("扳机","トリガー"):"Trigger")+" "+percent(live[72+side]),.48,.78,1.);
-                guide::fit(cr,x+357,137,104,16,std::string(chinese?cj("肩键","肩ボタン"):"Bumper")+" "+percent(live[j+2]),.48,.78,1.);
+                guide::fit(cr,x+246,137,210,16,std::string(chinese?cj("食指输出","人差し指出力"):"Index output")+" "+percent(live[side*16+5]),.38,.94,.78);
                 guide::fit(cr,x+466,137,105,16,std::string(chinese?cj("开合","指の開き"):"Spread")+" "+(spread<0?"—":std::string(spread>500?"+":"")+std::to_string(int(std::lround((spread-500)/5.)))+"%"),.38,.94,.78);
                 const int zid=600+int(side)*10;
                 const auto& z=zoneCfg[side];
@@ -1322,33 +1374,38 @@ int main(int argc,char** argv){
                     button(x+12,600,106,zid+6,z.enabled?(chinese?cj("空间开","位置オン"):"Space ON"):(chinese?cj("空间关","位置オフ"):"Space OFF"));
                     button(x+123,600,70,zid+7,chinese?cj("复位","初期化"):"Reset");
                 }
-                for(unsigned finger=0;finger<5;++finger){
-                    const bool thumb=finger==0;
+                for(unsigned slot=0;slot<6;++slot){
+                    const bool thumb=slot==0,bumper=slot==2,indexPad=slot==1||bumper;
+                    const auto finger=slot>1?slot-1:slot;
                     const auto row=side*4+(thumb?0:finger-1);
                     const auto& entry=profile.fingers[row];
-                    const auto& w=thumbs[side];const double y=148+finger*100;
+                    const auto& w=bumper?bumpers[side]:thumbs[side];
+                    const double y=live_meter::rowTop(slot);
                     const auto offset=side*16+1+finger*3;
-                    const int raw=live[offset],mapped=live[offset+1];
-                    const bool selected=thumb?w.enabled!=0:entry.selected;
-                    const int baseLow=thumb?w.low:entry.dynamic?touchSamples[row].cutoff:static_cast<int>(std::lround(entry.threshold*1000));
+                    const int raw=indexPad?live_meter::indexPad(live,side,bumper):live[offset];
+                    const bool selected=(thumb||bumper)?w.enabled!=0:entry.selected;
+                    const int baseLow=(thumb||bumper)?w.low:entry.dynamic?touchSamples[row].cutoff:static_cast<int>(std::lround(entry.threshold*1000));
                     const int effective=finger>=3?live[58+2*side+finger-3]:-1;
                     const int low=effective>=0?effective:baseLow;
-                    const int high=thumb?w.high:static_cast<int>(std::lround(
+                    const int high=(thumb||bumper)?w.high:static_cast<int>(std::lround(
                         frame_correction::fullTouchEndpoint(std::max(0,baseLow)/1000.,entry.fullTouch)*1000));
+                    const int mapped=indexPad?live_meter::indexOutput(live,side,bumper):live[offset+1];
                     const double length=338,bar=y+32,rawHeight=10,outTop=bar+13,outHeight=7;
                     if(onlyMeters){
                         cairo_set_source_rgb(cr,.073,.103,.146);
                         cairo_rectangle(cr,bx+64,y+13,278,19);cairo_fill(cr);
                         cairo_rectangle(cr,bx-3,y+32,346,22);cairo_fill(cr);
                     }else{
-                        guide::fit(cr,bx,y+25,61,18,thumb?(chinese?cj("拇指","親指"):"Thumb"):localized(fingers[finger-1]));
+                        guide::fit(cr,bx,y+25,61,18,thumb?(chinese?cj("拇指","親指"):"Thumb"):
+                            bumper?(chinese?cj("肩键","肩ボタン"):"Bumper"):
+                            slot==1?(chinese?cj("扳机","トリガー"):"Trigger"):localized(fingers[finger-1]));
                     }
                     auto field=[&](int col,const char* title,const std::string& value,double r,double g,double b){
                         double left=bx+66+68*col;
                         if(!onlyMeters)guide::fit(cr,left,y+10,65,15,title,r,g,b,true);
                         guide::fit(cr,left,y+28,65,16,value,r,g,b,true);
                     };
-                    const bool usingNative=!thumb&&raw<0&&mapped>=0;
+                    const bool usingNative=!thumb&&!indexPad&&raw<0&&mapped>=0;
                     field(0,chinese?cj("原始","入力"):"Raw",usingNative?(chinese?cj("原生","標準"):"Native"):percent(raw),.48,.78,1.);
                     field(1,chinese?cj("输出","出力"):"Out",percent(mapped),.37,.91,.66);
                     field(2,chinese?cj("死区","閾値"):"Dead",selected?percent(low):(chinese?cj("关","オフ"):"Off"),1.,.77,.37);
@@ -1387,12 +1444,15 @@ int main(int argc,char** argv){
                             button(bx+283,y+56,55,id+1,chinese?cj("重置","初期化"):"RST");
                         }
                     }else if(!onlyMeters){
-                        buttons.push_back({bx,bar-3,length,rawHeight+5,300+static_cast<int>(row),""});
-                        button(bx,y+56,50,row*4,entry.selected?(chinese?cj("启用","有効"):"ON"):(chinese?cj("停用","無効"):"OFF"));
-                        button(bx+55,y+56,65,row*4+1,entry.dynamic?(chinese?cj("动态","自動"):"AUTO"):(chinese?cj("手动","手動"):"MANUAL"));
-                        button(bx+125,y+56,37,row*4+2,"−");button(bx+167,y+56,37,row*4+3,"+");
-                        button(bx+274,y+56,64,220+static_cast<int>(row),chinese?cj("满触","最大"):"Max");
-                        button(bx+209,y+56,60,200+static_cast<int>(row),batchResult&&entry.dynamic?((*batchResult&(1u<<row))?(chinese?cj("已校准","完了"):"DONE"):(chinese?cj("重试","再試行"):"RETRY")):"LEARN");
+                        const int id=730+10*int(side);
+                        const int group=bumper?id:int(row)*4;
+                        const bool dynamic=bumper?w.dynamic!=0:entry.dynamic;
+                        buttons.push_back({bx,bar-3,length,rawHeight+5,bumper?id+6:300+int(row),""});
+                        button(bx,y+56,50,group,selected?(chinese?cj("启用","有効"):"ON"):(chinese?cj("停用","無効"):"OFF"));
+                        button(bx+55,y+56,65,group+1,dynamic?(chinese?cj("动态","自動"):"AUTO"):(chinese?cj("手动","手動"):"MANUAL"));
+                        button(bx+125,y+56,37,group+2,"−");button(bx+167,y+56,37,group+3,"+");
+                        button(bx+274,y+56,64,bumper?id+5:220+int(row),chinese?cj("满触","最大"):"Max");
+                        button(bx+209,y+56,60,bumper?id+4:200+int(row),!bumper&&batchResult&&dynamic?((*batchResult&(1u<<row))?(chinese?cj("已校准","完了"):"DONE"):(chinese?cj("重试","再試行"):"RETRY")):"LEARN");
                     }
                 }
             }
@@ -1414,16 +1474,16 @@ int main(int argc,char** argv){
 #ifdef FRAME_UI_ALL_FINGERS_BETA
 #ifdef FRAME_COMPAT_OBSERVATION_UI
             if(!onlyMeters){
-            cairo_translate(cr,0,80);
+            cairo_translate(cr,0,139);
             if(thumbCapture){
                 const int remain=std::max(0,int(std::chrono::ceil<std::chrono::seconds>(thumbAt-heartbeatNow).count()));
                 const auto hint=thumbFull?(chinese?cj("拇指贴紧常用触摸区","親指で普段の位置に触れる"):"Rest thumbs on the preferred pad"):(chinese?cj("伸直手指，拇指离开触摸区","指を伸ばし、親指を離す"):"Extend fingers and lift thumbs clear");
-                text(cr,25,603,20,std::string(hint)+(remain?"   "+std::to_string(remain)+" s":(chinese?cj("   采样中，请保持","   測定中、保持"):"   Sampling, hold still")),.45,.91,.73);
+                text(cr,25,621,18,std::string(hint)+(remain?"   "+std::to_string(remain)+" s":(chinese?cj("   采样中，请保持","   測定中、保持"):"   Sampling, hold still")),.45,.91,.73);
             }else if(compatVerdict=="observing")
-                text(cr,25,600,18,chinese?cj("正在验证输入（补偿关闭）","入力を確認中（補正オフ）"):"Checking input route automatically (correction OFF)");
+                text(cr,25,621,18,chinese?cj("正在验证输入（补偿关闭）","入力を確認中（補正オフ）"):"Checking input route automatically (correction OFF)");
             else
 #endif
-            text(cr,25,607,19,batchLearning?
+            text(cr,25,621,17,batchLearning?
                 (batchPhase?(chinese?cj("采样结束，正在读取结果。","測定終了。結果を確認中です。"):"Sampling finished. Reading results."):
                             (chinese?cj("正在同时采样，保持十指伸直。","全指を伸ばしたままにしてください。"):"Sampling all ten fingers. Keep them open.")):
                 (chinese?cj("拇指按校准值连续弯曲，悬空保持横向位置。0 mm 表示各区默认基准。","親指は調整値に合わせて曲がり、浮かせても横位置を保持。0 mm は各エリアの基準です。"):"Thumb curl follows calibration. Lifting keeps the last side position. Zero is the pad default."));
@@ -1442,37 +1502,38 @@ int main(int argc,char** argv){
                 button(989,630,181,panel::ask,quitText);
             }
             cairo_set_source_rgb(cr,.073,.103,.146);
-            cairo_rectangle(cr,16,710,1178,133);cairo_fill(cr);
+            cairo_translate(cr,0,-59);
+            cairo_rectangle(cr,16,750,1178,93);cairo_fill(cr);
             #ifdef FRAME_CURL
             cairo_set_source_rgb(cr,.078,.137,.176);cairo_rectangle(cr,16,852,1178,176);cairo_fill(cr);
             text(cr,34,889,24,chinese?cj("连续手骨","手の動き"):"Continuous curl");
 
-            text(cr,295,887,18,profile.requested?(chinese?cj("补偿开启 · 使用各指校准设置","補正オン · 各指の設定を使用"):"Correction on · per-finger settings"):(chinese?cj("补偿关闭 · 原始值直通","補正オフ · 入力をそのまま使用"):"Correction off · raw input"));
+            text(cr,295,887,18,profile.requested?(chinese?cj("补偿开启 · 校准电容输入","補正オン · 静電容量を補正"):"Correction on · calibrated caps"):(chinese?cj("补偿关闭 · 电容不校准","補正オフ · 静電容量は未補正"):"Correction off · uncalibrated caps"));
             text(cr,782,887,18,!curlMode?(chinese?cj("使用原生手骨","標準の手"):"Native skeleton"):
               !readyCurl||actualMode!=effectiveMode()?(chinese?cj("等待手柄或验证","入力または検証待ち"):"Waiting for input or validation"):(chinese?cj("映射运行中","マッピング中"):"Mapping active"));
-            const auto style=(curlMode&3)==1?(chinese?cj("纯电容","静電容量"):"Capacitive"):(curlMode&3)==2?(chinese?cj("混合","混合"):"Hybrid"):(chinese?cj("原生","標準"):"Native");
+            const auto style=(curlMode&3)==1?(chinese?cj("自动","自動"):"Auto"):(curlMode&3)==2?(chinese?cj("混合","混合"):"Hybrid"):(chinese?cj("原生","標準"):"Native");
             button(33,910,329,401,std::string(chinese?cj("食指和中指  ·  ","人差し指と中指 · "):"Index + middle  ·  ")+style);
-            button(374,910,308,402,(curlMode&4)?(chinese?cj("无名指和小指  ·  电容","薬指と小指 · 静電容量"):"Ring + pinky  ·  Caps"):(chinese?cj("无名指和小指  ·  原生","薬指と小指 · 標準"):"Ring + pinky  ·  Native"));
+            button(374,910,308,402,(curlMode&4)?(chinese?cj("无名指和小指  ·  自动","薬指と小指 · 自動"):"Ring + pinky  ·  Auto"):(chinese?cj("无名指和小指  ·  原生","薬指と小指 · 標準"):"Ring + pinky  ·  Native"));
             button(694,910,258,403,(curlMode&8)?(chinese?cj("拇指  ·  电容估算","親指 · 推定"):"Thumb  ·  Estimated"):(chinese?cj("拇指  ·  原生","親指 · 標準"):"Thumb  ·  Native"));
             button(965,910,203,404,chinese?cj("恢复原生手骨","標準の手に戻す"):"Reset skeleton");
 #endif
-            button(865,742,305,210,resetConfirmUntil?(chinese?cj("确认清空","消去を確定"):"Confirm reset"):
+            button(865,763,305,210,resetConfirmUntil?(chinese?cj("确认清空","消去を確定"):"Confirm reset"):
                 (chinese?cj("清空死区和满触","不感帯と最大値を消去"):"Reset deadzones and full touch"));
 #ifdef FRAME_COMPAT_OBSERVATION_UI
-            if(waitingReferences)text(cr,25,765,20,chinese?cj("正在获取参考姿态，暂用原生手骨。无需重装。","基準姿勢を取得中です。標準入力で自動再試行します。"):"Waiting for reference poses. Using native input and retrying.");
-            else if(compatVerdict=="waiting")text(cr,25,765,20,chinese?cj("等待手柄连接和输入（补偿关闭）","入力待ち（補正オフ）"):"Waiting for controller inputs (correction OFF)");
-            else if(compatVerdict=="observing")text(cr,25,765,20,chinese?cj("等待正常输入（补偿关闭）","通常入力を待機中（補正オフ）"):"Waiting for normal input; no preparation needed (correction OFF)");
-            else if(compatVerdict=="verified")text(cr,25,765,20,chinese?cj("输入已验证，将按补偿设置运行","入力確認済み。補正設定に従います"):"Input route verified: following correction setting");
-            else if(compatVerdict=="active")text(cr,25,765,20,profile.requested?(chinese?cj("验证通过：补偿开启","確認済み · 補正オン"):"Structurally verified: correction ON"):(chinese?cj("验证通过：补偿关闭","確認済み · 補正オフ"):"Structurally verified: correction OFF"));
-            else if(compatVerdict=="stopped")text(cr,25,765,20,chinese?cj("已停止补偿并恢复原始输入","補正停止 · 標準入力"):"Stopped: slot restored");
-            else if(compatLine=="restart_required")text(cr,25,765,20,chinese?cj("未能确认复原，请重启 SteamVR","復元を確認できません。SteamVR を再起動してください"):"Restore unconfirmed: restart SteamVR");
-            else if(compatLine=="Structural candidate; correction unavailable")text(cr,25,765,20,chinese?cj("结构验证通过，开启补偿后会自动验证输入","構造確認済み。補正をオンにすると入力を確認します"):"Structure passed: turn correction ON to verify");
-            else if(!compatLine.empty())text(cr,25,765,20,(chinese?cj("不兼容：","非対応 "):"Unsupported: ")+compatLine);
+            if(waitingReferences)text(cr,25,779,20,chinese?cj("正在获取参考姿态，暂用原生手骨。无需重装。","基準姿勢を取得中です。標準入力で自動再試行します。"):"Waiting for reference poses. Using native input and retrying.");
+            else if(compatVerdict=="waiting")text(cr,25,779,20,chinese?cj("等待手柄连接和输入（补偿关闭）","入力待ち（補正オフ）"):"Waiting for controller inputs (correction OFF)");
+            else if(compatVerdict=="observing")text(cr,25,779,20,chinese?cj("等待正常输入（补偿关闭）","通常入力を待機中（補正オフ）"):"Waiting for normal input; no preparation needed (correction OFF)");
+            else if(compatVerdict=="verified")text(cr,25,779,20,chinese?cj("输入已验证，将按补偿设置运行","入力確認済み。補正設定に従います"):"Input route verified: following correction setting");
+            else if(compatVerdict=="active")text(cr,25,779,20,profile.requested?(chinese?cj("验证通过：补偿开启","確認済み · 補正オン"):"Structurally verified: correction ON"):(chinese?cj("验证通过：补偿关闭","確認済み · 補正オフ"):"Structurally verified: correction OFF"));
+            else if(compatVerdict=="stopped")text(cr,25,779,20,chinese?cj("已停止补偿并恢复原始输入","補正停止 · 標準入力"):"Stopped: slot restored");
+            else if(compatLine=="restart_required")text(cr,25,779,20,chinese?cj("未能确认复原，请重启 SteamVR","復元を確認できません。SteamVR を再起動してください"):"Restore unconfirmed: restart SteamVR");
+            else if(compatLine=="Structural candidate; correction unavailable")text(cr,25,779,20,chinese?cj("结构验证通过，开启补偿后会自动验证输入","構造確認済み。補正をオンにすると入力を確認します"):"Structure passed: turn correction ON to verify");
+            else if(!compatLine.empty())text(cr,25,779,20,(chinese?cj("不兼容：","非対応 "):"Unsupported: ")+compatLine);
             else
 #endif
-            text(cr,25,765,23,startupIssue=="RESTART_REQUIRED"?"Restart Frame to load the installed driver":startupIssue=="START_FAILED"?"Correction unavailable: see startup log":!betaStatus.valid?"Native status: DISCONNECTED":betaStatus.on?"Native status: ON":"Native status: OFF");
-            if(notifying)guide::fit(cr,25,800,812,20,localized(message),.55,.95,.8);
-            else guide::fit(cr,25,800,812,20,chinese?cj("食指蓝条取扳机和肩键的较大值。黄线为死区，红线为满触，绿条为输出。","人差し指の青はトリガーと肩ボタンの大きい方。黄は不感帯、赤は最大、緑は出力。"):"Index blue = higher of trigger and bumper. Yellow = deadzone, red = full touch, green = output.");
+            text(cr,25,779,23,startupIssue=="RESTART_REQUIRED"?"Restart Frame to load the installed driver":startupIssue=="START_FAILED"?"Correction unavailable: see startup log":!betaStatus.valid?"Native status: DISCONNECTED":betaStatus.on?"Native status: ON":"Native status: OFF");
+            if(notifying)guide::fit(cr,25,815,812,20,localized(message),.55,.95,.8);
+            else guide::fit(cr,25,815,812,20,chinese?cj("扳机和肩键分别校准。两行绿条显示各自的滤波输出，顶部显示食指实际输出。","トリガーと肩ボタンは個別に調整。緑は平滑化後の値、上部は人差し指の出力です。"):"Green shows filtered trigger and bumper values. See final index curl above.");
 #else
             button(600,625,255,101,"SAVE SETTINGS");button(875,625,290,102,"CLOSE");
             button(25,700,540,103,trialButton);button(600,700,565,104,"STOP TRIAL");
@@ -1480,17 +1541,23 @@ int main(int argc,char** argv){
 #endif
             }
             if(!onlyMeters&&notifying&&!phase.busy){
-                guide::box(cr,18,577,1164,49,9,.07,.24,.23);
-                guide::fit(cr,33,610,1135,22,localized(message),1.,.94,.75);
+                guide::box(cr,18,659,1164,29,7,.07,.24,.23);
+                guide::fit(cr,33,680,1135,18,localized(message),1.,.94,.75);
             }
             }
             if(phase.busy){
-                const bool isFull=bool(fullTouchAt)||(thumbCapture&&thumbFull);
+                const bool isFull=(fullTouchAt&&!zeroBumper)||(thumbCapture&&thumbFull);
                 const bool isBatch=batchPrepareUntil||batchLearning||thumbCapture==3;
                 std::string target=isFull?(chinese?cj("握紧校准  /  十指","握る / 全 10 本"):"Grip  /  ten fingers"):(chinese?cj("张手归零  /  十指","開く / 全 10 本"):"Open hand  /  ten fingers");
                 if(!isBatch&&thumbCapture)target=missName(thumbCapture==1?0:5)+(isFull?(chinese?cj("  ·  满触","  ·  最大"):"  ·  Max"):(chinese?cj("  ·  归零","  ·  ゼロ"):"  ·  Zero"));
                 else if(!isBatch&&singleRow>=0)target=missName(singleRow/4*5+1+singleRow%4)+(chinese?cj("  ·  伸直","  ·  伸ばす"):"  ·  Extend");
                 if(fullTouchAt&&maxRow>=0)target=missName(maxRow/4*5+1+maxRow%4)+(chinese?cj("  ·  满触","  ·  最大"):"  ·  Max");
+                if(fullTouchAt&&maxRow>=0&&maxRow%4==0)
+                    target=missName(maxRow/4*5+1)+(learnBumper?
+                        (chinese?cj(" · 只轻贴肩键"," · 肩ボタンだけに触れる"):" · Touch bumper only"):
+                        (chinese?cj(" · 只轻贴扳机"," · トリガーだけに触れる"):" · Touch trigger only"));
+                if(fullTouchAt&&learnBumper&&zeroBumper)
+                    target=missName(maxRow/4*5+1)+(chinese?cj(" · 离开肩键"," · 肩ボタンから離す"):" · Lift off bumper");
                 if(pairStep>=0)target=pairStep?(chinese?cj("只弯小指","小指だけ曲げる"):"Pinky only"):(chinese?cj("只弯无名指","薬指だけ曲げる"):"Ring only");
                 if(isFull&&pairStep<0&&(maxRow<0||maxRow%4>=2)&&fullTouchAt)
                     target+=chinese?cj("  ·  无名指稍靠上，小指稍靠下","  ·  薬指は少し上、小指は少し下"):"  ·  Ring slightly higher, pinky lower";
@@ -1505,8 +1572,8 @@ int main(int argc,char** argv){
                     spreadMode==2?(chinese?cj("四指","親指以外"):"Four fingers"):
                                   (chinese?cj("全指","全指"):"All fingers"),2);
                 guide::action(cr,buttons,712,992,finger_smoothing::spreadY-26,174,52,
-                    spreadDz?(chinese?cj("食指死区 · 开","不感帯 オン"):"Deadzone On"):
-                             (chinese?cj("食指死区 · 关","不感帯 オフ"):"Deadzone Off"),spreadDz?1:0);
+                    spreadDz?(chinese?cj("死区+满触 开","不感帯+最大 オン"):"Deadzone + Max On"):
+                             (chinese?cj("死区+满触 关","不感帯+最大 オフ"):"Deadzone + Max Off"),spreadDz?1:0);
             }
             const bool creating=!iconReady;
             auto& h=creating?cleanup.pending:static_cast<Handles&>(cleanup);

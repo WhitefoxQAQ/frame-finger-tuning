@@ -18,6 +18,8 @@ extern "C" int framecurl_model_role(const char*);
 extern "C" void framecurl_register(unsigned,unsigned long long,const char*);
 #endif
 #include <pwd.h>
+#include <atomic>
+#include <cstdlib>
 #if defined(FRAME_COMPAT_OBSERVATION_UI) && (!defined(FRAME_COMPAT_STRUCTURAL_AUDIT) || !defined(FRAME_SCALAR_STANDALONE_BETA) || !defined(FRAME_SCALAR_ALL_FINGERS_BETA) || !defined(FRAME_SCALAR_OFF_VTABLE_PROBE))
 #error Experimental observation requires the standalone structural-audit build
 #endif
@@ -86,6 +88,10 @@ namespace frame_scalar_audit {
 inline std::string statePath(const char* relative){
 #ifdef FRAME_FINGER_RELEASE
     static const std::string root=[]{
+        // HOME is also the location used by the Rust half of the driver.
+        // Avoid a synchronous account lookup during vrserver initialization.
+        const char* home=std::getenv("HOME");
+        if(home&&home[0]=='/')return std::string(home)+"/.local/share/frame-finger-release/state/";
         const auto* user=getpwuid(getuid());
         if(!user||!user->pw_dir||user->pw_dir[0]!='/')return std::string{};
         return std::string(user->pw_dir)+"/.local/share/frame-finger-release/state/";
@@ -98,6 +104,12 @@ inline std::string statePath(const char* relative){
 
 class Provider final:public vr::IServerTrackedDeviceProvider {
     bool active=false;
+#ifdef FRAME_CURL
+    std::atomic_flag inFrame=ATOMIC_FLAG_INIT;
+    std::chrono::steady_clock::time_point nextDevices{},ownersAt{},nextSlowLog{};
+    std::array<uintptr_t,7> ownerEntries{};
+    std::string ownerText;
+#endif
     vr::IVRDriverLog* logger=nullptr;
     vr::IVRProperties* properties=nullptr;
     vr::IVRServerDriverHost* host=nullptr;
@@ -114,7 +126,7 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
     std::optional<uint64_t> baselineReset;
     static std::string readBetaFile(const char* name,size_t limit){
         std::string path=statePath("settings-ui/");path+=name;
-        int fd=open(path.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return {};
+        int fd=open(path.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);if(fd<0)return {};
         struct stat info{};std::string body;ssize_t count=-1;
         if(!fstat(fd,&info)&&S_ISREG(info.st_mode)&&info.st_uid==getuid()&&!(info.st_mode&0022)&&info.st_size>0&&static_cast<uint64_t>(info.st_size)<=limit){
             body.resize(static_cast<size_t>(info.st_size));count=read(fd,body.data(),body.size());
@@ -221,7 +233,7 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
     uint64_t nextSupervisedStatus=0;
     static std::string readSupervisedIntent(){
         const auto path=statePath("settings-ui/supervised-intent.txt");
-        int fd=open(path.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return {};
+        int fd=open(path.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);if(fd<0)return {};
         struct stat info{};char body[257]{};ssize_t size=-1;
         if(!fstat(fd,&info)&&S_ISREG(info.st_mode)&&info.st_uid==getuid()&&!(info.st_mode&0022)&&info.st_size>0&&info.st_size<=256)
             size=read(fd,body,static_cast<size_t>(info.st_size));
@@ -574,7 +586,10 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         bool restore=false,enabled=false,stopped=false;
         Reason reason=Reason::None;
         {
-            std::lock_guard<std::mutex> guard(frame_off_probe::observationMutex);
+            // Do not wait for an input callback on server_main. The existing
+            // lease expires on its own if the next tick also cannot run.
+            std::unique_lock<std::mutex> guard(frame_off_probe::observationMutex,std::try_to_lock);
+            if(!guard.owns_lock())return;
             auto& trial=frame_off_probe::observation;
             if(trial.check(fresh?ui.session:0,handles,frame_off_probe::observationMs())){
                 experimentalHandles=handles;
@@ -637,17 +652,26 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         std::array<uintptr_t,7> entries{};
         if(!structuralInput||!reader.read(reinterpret_cast<uintptr_t>(structuralInput),&table,sizeof(table))||
            !table||!reader.read(table,entries.data(),sizeof(entries)))return;
+        // Resolve only changed callbacks. Avoid the dynamic loader lock
+        // inside RunFrame while other SteamVR drivers are starting up.
+        if(!ownerText.empty()&&entries==ownerEntries){
+            writeBetaStatus(ownerText,"settings-ui/input-owners.txt");
+            return;
+        }
+        const auto maps=frame_runtime_facts::readSelfMaps();
+        if(maps.empty())return;
         std::string result=std::to_string(getpid())+"\n";
         for(auto i:{1,3,6}){
-            Dl_info info{};
-            if(!dladdr(reinterpret_cast<void*>(entries[i]),&info)||!info.dli_fname)continue;
-            std::string name=info.dli_fname;
+            const auto* mapping=frame_compat_check::findMapping(maps,entries[i],1);
+            if(!mapping||!mapping->exec||mapping->path.empty())continue;
+            std::string name=mapping->path;
             name.erase(0,name.find_last_of('/')+1);
             if(name=="vrserver"||name=="driver_frame_finger_correction.so"||
                name=="driver_frame_finger_standalone.so"||name.size()>64||
                name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")!=std::string::npos)continue;
             result+=(i==1?"button ":i==3?"scalar ":"skeleton ")+name+"\n";
         }
+        ownerText=result;ownerEntries=entries;
         writeBetaStatus(result,"settings-ui/input-owners.txt");
     }
 #endif
@@ -815,6 +839,8 @@ public:
         framecurl_smoothing(finger_smoothing::load(statePath("settings-ui/smoothing.txt")));
         framecurl_spread_deadzone(finger_smoothing::load(statePath("settings-ui/spread-deadzone.txt"),0)==1);
         framecurl_spread(finger_smoothing::load(statePath("settings-ui/spread.txt"),finger_smoothing::initialSpread));
+        nextDevices={};ownerText.clear();ownerEntries={};nextSlowLog={};
+        ownersAt=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         framecurl_init(context);
 #endif
         vr::EVRInitError error=vr::VRInitError_None;
@@ -951,11 +977,27 @@ public:
     const char* const* GetInterfaceVersions()override{return vr::k_InterfaceVersions;}
     void RunFrame()override{
 #ifdef FRAME_CURL
+        if(!active||inFrame.test_and_set(std::memory_order_acquire))return;
+        struct ReleaseFrame{
+            std::atomic_flag& flag;
+            ~ReleaseFrame(){flag.clear(std::memory_order_release);}
+        } release{inFrame};
+        auto stageStart=std::chrono::steady_clock::now();
+        auto timing=[&](const char* stage){
+            const auto end=std::chrono::steady_clock::now();
+            const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(end-stageStart).count();
+            stageStart=end;
+            if(elapsed>=100&&logger&&end>=nextSlowLog){
+                nextSlowLog=end+std::chrono::seconds(5);
+                char msg[128]{};
+                std::snprintf(msg,sizeof(msg),"FrameTiming: %s %lld ms",stage,static_cast<long long>(elapsed));
+                logger->Log(msg);
+            }
+        };
 #if defined(FRAME_COMPAT_OBSERVATION_UI)
         // The public skeleton stream is independent of the private scalar
         // census. Only renew it for connected devices with a live dashboard
         // application. Rust additionally verifies Frame identity and hand.
-        static auto nextDevices=std::chrono::steady_clock::time_point{};
         const auto nowDevices=std::chrono::steady_clock::now();
         if(nowDevices>=nextDevices){
             nextDevices=nowDevices+std::chrono::milliseconds(250);
@@ -970,15 +1012,17 @@ public:
                 }
             }catch(...){connected=0;}
             framecurl_skeleton_devices(connected);
+            timing("devices");
         }
 #endif
         framecurl_frame();
+        timing("routing");
 #if defined(FRAME_COMPAT_STRUCTURAL_AUDIT) && defined(FRAME_COMPAT_OBSERVATION_UI)
-        static auto ownersAt=std::chrono::steady_clock::time_point{};
         const auto tick=std::chrono::steady_clock::now();
         if(tick>=ownersAt){
             ownersAt=tick+std::chrono::seconds(2);
             try{publishInputOwners();}catch(...){ /* diagnostic only */ }
+            timing("owners");
         }
 #endif
         // Keep native scalar and skeletal input until all reference poses are valid.
@@ -996,7 +1040,7 @@ public:
             const auto fan=bus.requested(at)?bus.spread():0;
             const bool disk=at>=nextSettingRead;
             if(disk)nextSettingRead=at+500000;
-            if(encoded>=1&&encoded<=101)framecurl_smoothing(encoded-1);
+            if(encoded>=1&&encoded<=finger_smoothing::maximum+1u)framecurl_smoothing(encoded-1);
             else if(disk)framecurl_smoothing(finger_smoothing::load(statePath("settings-ui/smoothing.txt")));
             const auto selection=bus.requested(at)?bus.spreadMode():0;
             if(selection>=1&&selection<=3)framecurl_spread_mode(selection-1);
@@ -1012,6 +1056,7 @@ public:
                 bus.publish(levels,at);
             }
         }
+        timing("meters");
 #endif
         auto now=std::chrono::steady_clock::now();
 #ifdef FRAME_COMPAT_STRUCTURAL_AUDIT
@@ -1023,6 +1068,9 @@ public:
 #endif
                 structuralDone=true;
             }
+#ifdef FRAME_CURL
+            timing("inputs");
+#endif
             return;
         }
 #endif

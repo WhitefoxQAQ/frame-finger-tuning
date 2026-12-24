@@ -33,7 +33,22 @@ class Lifecycle(unittest.TestCase):
         patches=dict(HOME=self.home,ROOT=root,STATE=state,DRIVER=driver,LIB=driver/'bin/linuxarm64/driver_frame_finger_correction.so',DISABLED=state/'pc-disabled.json',supported=lambda:None,active=lambda:self.active,streaming=lambda:self.stream,loaded=lambda f:self.open,panels=lambda:[],call=self.command)
         for k,v in patches.items():
             obj=patch.object(m,k,v);obj.start();self.addCleanup(obj.stop)
-        for obj in [patch.object(m.sp,'run',side_effect=self.helper),patch.object(m.time,'sleep',return_value=None)]:obj.start();self.addCleanup(obj.stop)
+        for obj in [patch.object(m.sp,'run',side_effect=self.helper),patch.object(m.time,'sleep',side_effect=self.advance)]:obj.start();self.addCleanup(obj.stop)
+    def advance(self,seconds):
+        if not self.open:return
+        for name in ('curl-status.txt','ui-heartbeat.txt'):
+            path=m.STATE/name
+            if path.is_file():
+                stamp=path.stat().st_mtime_ns+10000000
+                os.utime(path,ns=(stamp,stamp))
+
+    def block(self,blocked):
+        setting=self.registry.parent/'config/steamvr.vrsettings'
+        setting.parent.mkdir(exist_ok=True)
+        setting.write_text(json.dumps({'driver_frame_finger_correction':{'blocked_by_safe_mode':blocked},
+            'driver_other':{'blocked_by_safe_mode':True},'steamvr':{'enableSafeMode':True}}))
+        return setting
+
     def drivers(self):
         return json.loads(self.registry.read_text())['external_drivers'] or []
     def register(self,drivers):
@@ -56,6 +71,8 @@ class Lifecycle(unittest.TestCase):
             self.events.append(args[1])
         elif name=='frame-release-dashboard':
             self.assertEqual(Path(args[2]),m.ROOT/'dashboard.vrmanifest')
+            if args[1] in ('unblock','restore-block'):
+                self.block(args[1]=='restore-block')
             self.events.append(args[1])
         elif name!='desktop-file-validate':raise AssertionError(args)
         return subprocess.CompletedProcess(args,code)
@@ -121,6 +138,66 @@ class Lifecycle(unittest.TestCase):
         self.assertFalse(failed(b'FFT1 dashboard-register 0 31 ok\nFFT1 desktop 1 32 failed'))
         self.assertFalse(failed(b'FFT1 dashboard-unregister 3 31 failed'))
         self.assertFalse(failed(None))
+
+    def test_same_version_blocked_repair_without_changing_other_drivers(self):
+        self.run_action('install')
+        settings=self.block(True)
+        self.assertTrue(self.run_action('query')['blocked'])
+        self.assertFalse(self.run_action('inspect')['current'])
+        self.assertTrue(m.driver_blocked())
+        self.assertNotIn('unblock',self.events)
+        self.run_action('install')
+        self.assertEqual(self.events.count('unblock'),1)
+        self.assertFalse(m.driver_blocked())
+        self.assertTrue(self.run_action('inspect')['current'])
+        self.assertTrue(json.loads(settings.read_text())['driver_other']['blocked_by_safe_mode'])
+        self.assertTrue(json.loads(settings.read_text())['steamvr']['enableSafeMode'])
+        self.run_action('install')
+        self.assertEqual(self.events.count('unblock'),1)
+        self.block(True)
+        self.run_action('uninstall')
+        self.assertTrue(m.driver_blocked())
+        self.assertEqual(self.events.count('unblock'),1)
+
+    def test_reblocked_during_verification_does_not_loop(self):
+        self.run_action('install')
+        self.block(True)
+        def crash(seconds):
+            if self.restarts==2:self.block(True)
+        with patch.object(m.time,'sleep',side_effect=crash),self.assertRaisesRegex(m.Problem,'safe-mode'):
+            self.run_action('install')
+        self.assertTrue(m.driver_blocked())
+        self.assertEqual(self.events.count('unblock'),1)
+        self.assertEqual(self.restarts,3)
+        self.assertTrue(m.LIB.exists())
+        self.assertEqual(m.registrations(),1)
+        self.assertFalse(list(m.ROOT.parent.glob('.frame-finger-migration-*')))
+
+    def test_frozen_first_frame_restores_previous_block(self):
+        self.run_action('install')
+        self.block(True)
+        with patch.object(m.time,'sleep',return_value=None),self.assertRaisesRegex(m.Problem,'verify'):
+            self.run_action('install')
+        self.assertEqual(self.events.count('restore-block'),1)
+        self.assertTrue(m.driver_blocked())
+        self.assertEqual(m.registrations(),1)
+
+    def test_safe_mode_evidence_scope_and_redaction(self):
+        cfg=self.home/'custom';cfg.mkdir()
+        self.registry.write_text(json.dumps(dict(config=[str(cfg)],log=[str(cfg)])))
+        settings=cfg/'steamvr.vrsettings'
+        settings.write_text('{"driver_other":{"blocked_by_safe_mode":true}}')
+        self.assertFalse(m.driver_blocked())
+        settings.write_text('{"driver_frame_finger_correction":{"blocked_by_safe_mode":true}}')
+        self.assertTrue(m.driver_blocked())
+        settings.write_text('{')
+        self.assertFalse(m.driver_blocked())
+        (cfg/'vrserver.previous.txt').write_text('PRIVATE Failed Watchdog timeout in thread server_main in frame_finger_correction after 11.319622 seconds. Aborting.\n')
+        (cfg/'vrserver.txt').write_text('FrameTiming: routing 102 ms\nFrameTiming: other 999 ms')
+        with patch.object(m,'trace') as trace:m.startup_evidence()
+        trace.assert_any_call('past-watchdog',0,11320)
+        trace.assert_any_call('slow-routing',0,102)
+        self.assertEqual(trace.call_count,2)
 
     def test_lifecycle(self):
         self.assertEqual(self.run_action('query')['version'],'none');self.active=False
@@ -202,7 +279,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertTrue((m.ROOT/'keep.txt').exists())
     def test_project_upgrade_and_reinstall(self):
         self.run_action('install')
-        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else '40' if n in ('smoothing.txt','spread.txt') else '2' if n=='spread-mode.txt' else '1' if n=='spread-deadzone.txt' else 'saved-'+n)
+        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else '40' if n in ('smoothing.txt','spread.txt') else 'FRAME_BUMPER_1 1 0 230 810 0 1 200 980' if n=='bumper-calibration.txt' else '2' if n=='spread-mode.txt' else '1' if n=='spread-deadzone.txt' else 'saved-'+n)
         (m.STATE/'curl-mode.txt').write_text('5')
         expected=m.calibration_hashes()
         # Simulate a 0.5.3 selection with a missing release folder.
@@ -413,7 +490,7 @@ class Lifecycle(unittest.TestCase):
     def test_smoothing_endpoints_survive_repair_and_reinstall(self):
         self.run_action('install')
         f=m.STATE/'smoothing.txt'
-        for n in [0,40,100]:
+        for n in [0,40,75,100,101,175,200]:
             f.write_text(str(n))
             (m.ROOT/'dashboard-launch').unlink()
             self.run_action('install')

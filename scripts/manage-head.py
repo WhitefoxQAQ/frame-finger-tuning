@@ -2,7 +2,7 @@
 import math, struct, shutil, fcntl, hashlib, io, json, os, platform, re, signal, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
-VERSION = '1.1.1'
+VERSION = '1.1.2'
 LEGACY = {
     'ab501a32819b6f5057511cea389fb8a8294b2ee17e1936b2f2380530baccfec6':'0.4.1',
     '433e1685fc2fa8a99d9cf02c73cf3a7ab084933ebbd8c86a5832ef3b1a624ad3':'0.5.0',
@@ -144,13 +144,63 @@ def skeleton_ready(status):
     # Enable can target a previously installed driver without the new status field.
     return valid_reference(STATE/'reference.bin')
 
+def runtime_directory(key,default):
+    try:
+        path=json.loads((HOME/'.config/openvr/openvrpaths.vrpath').read_text())[key][0]
+        if isinstance(path,str) and Path(path).is_absolute():return Path(path)
+    except (OSError,ValueError,KeyError,TypeError,IndexError):pass
+    return default
+
+def driver_blocked():
+    # Read only this provider's persisted flag. Never edit the settings file
+    # while vrserver owns it or turn off global crash protection.
+    path=runtime_directory('config',HOME/'.config/openvr/config')/'steamvr.vrsettings'
+    try:
+        if path.is_file() and path.stat().st_size<=4*1024*1024:
+            return json.loads(path.read_bytes()).get('driver_frame_finger_correction',{}).get('blocked_by_safe_mode') is True
+    except (OSError,ValueError,AttributeError):pass
+    return False
+
+def startup_evidence():
+    # Historical evidence only. Never act on old log lines or export raw logs.
+    logs=runtime_directory('log',HOME/'.local/share/Steam/logs')
+    slow={}
+    for name in ('vrserver.previous.txt','vrserver.txt'):
+        try:
+            path=logs/name
+            if not path.is_file():continue
+            with path.open('rb') as f:
+                f.seek(max(0,os.fstat(f.fileno()).st_size-1024*1024))
+                data=f.read(1024*1024)
+        except OSError:continue
+        for stage,ms in re.findall(rb'FrameTiming: (devices|routing|owners|meters|inputs) (\d{1,6}) ms',data):
+            key='slow-'+stage.decode('ascii')
+            slow[key]=max(slow.get(key,0),int(ms))
+        for seconds in re.findall(rb'Watchdog timeout in thread server_main in frame_finger_correction after ([0-9]{1,3}(?:\.[0-9]{1,9})?) seconds',data):
+            slow['past-watchdog']=max(slow.get('past-watchdog',0),round(float(seconds)*1000))
+    for key,ms in slow.items():trace(key,0,min(600000,ms))
+
+def change_block(tmp,restore=False):
+    # Fixed helper from the just-verified archive. It can only change this
+    # project's per-driver flag, with readback through IVRSettings.
+    op='restore-block' if restore else 'unblock'
+    result=execute(op,[tmp/'frame-release-dashboard',op,ROOT/'dashboard.vrmanifest'],12,
+                   env=dict(os.environ,LD_LIBRARY_PATH='/opt/steamvr/bin/linuxarm64'))
+    require(result.returncode==0,'safe-mode')
+
 def restart_and_verify(uninstall):
     started=time.time()
     require(call('systemctl','--user','restart','steamvr.service',timeout=65).returncode==0,'restart')
     folder,_=check_release()
     begin=time.monotonic()
     previous=None
+    progress=None
+    ticks=0
     for _ in range(40):
+        if not uninstall and driver_blocked():
+            trace('blocked',1,0,'failed')
+            startup_evidence()
+            raise Problem('safe-mode')
         stage='wait-steam'
         if active():
             if uninstall and folder is None and not registrations():return
@@ -161,9 +211,19 @@ def restart_and_verify(uninstall):
                 if status_path.is_file() and status_path.stat().st_mtime>=started:
                     status=status_path.read_text()
                     if skeleton_ready(status):
-                        trace('startup-ready',0,int((time.monotonic()-begin)*1000))
-                        return
-                    stage='wait-link' if 'linked=true' not in status.split() else 'wait-refs'
+                        stage='wait-stable'
+                        # A single good first frame can precede a watchdog abort.
+                        # Require both independent producers to keep advancing.
+                        current=((STATE/'ui-heartbeat.txt').stat().st_mtime_ns,status_path.stat().st_mtime_ns)
+                        if progress and all(a>b for a,b in zip(current,progress)):
+                            ticks+=1
+                        else:ticks=0
+                        progress=current
+                        if ticks>=12:
+                            trace('startup-ready',0,int((time.monotonic()-begin)*1000))
+                            return
+                    else:stage='wait-link' if 'linked=true' not in status.split() else 'wait-refs'
+        if stage!='wait-stable':progress=None;ticks=0
         if stage!=previous:
             trace(stage,0,int((time.monotonic()-begin)*1000))
             previous=stage
@@ -171,6 +231,7 @@ def restart_and_verify(uninstall):
     elapsed=int((time.monotonic()-begin)*1000)
     trace(stage,124,elapsed,'timeout')
     trace('heartbeat',1,elapsed,'failed')
+    startup_evidence()
     raise Problem('verify')
 
 def extract(tmp,body,expected):
@@ -376,7 +437,7 @@ def reference_details():
     try:
         flags=(STATE/'curl-status.txt').read_text().split()
         for flag in flags:
-            if re.fullmatch(r'smoothing=(?:[0-9]{1,2}|100)',flag):trace('smoothing',int(flag.split('=')[1]))
+            if re.fullmatch(r'smoothing=(?:[0-9]{1,2}|1[0-9]{2}|200)',flag):trace('smoothing',int(flag.split('=')[1]))
         for token in flags:
             match=re.fullmatch(r'auto_native_L_R=(-1|[0-9]|1[0-5]),(-1|[0-9]|1[0-5])',token)
             if match:
@@ -434,10 +495,13 @@ def peer_ready(meta):
 
 def inspect(action):
     present=has_install()
-    info=dict(stream=streaming(),present=present)
+    blocked=driver_blocked()
+    if blocked:trace('blocked',1,0,'failed')
+    startup_evidence()
+    info=dict(stream=streaming(),present=present,blocked=blocked)
     if action=='inspect':
         meta=json.loads(sys.stdin.buffer.read(2048))
-        info.update(current=current_install(meta.get('release')),paired=peer_ready(meta))
+        info.update(current=not blocked and current_install(meta.get('release')),paired=peer_ready(meta))
         trace('current' if info['current'] else ('legacy' if present else 'fresh'))
         trace('paired' if info['paired'] else 'unpaired')
         if info['current']:
@@ -492,7 +556,8 @@ def unregister():
 
 PROJECT = 'WhitefoxQAQ/frame-finger-tuning'
 CALIBRATION = ('preferences.txt','language.txt','dynamic-baselines.txt','thumb-space.txt',
-               'thumb-calibration.txt','finger-separation.txt','smoothing.txt','spread.txt','spread-deadzone.txt','spread-mode.txt')
+               'thumb-calibration.txt','finger-separation.txt','smoothing.txt','spread.txt','spread-deadzone.txt','spread-mode.txt',
+               'bumper-calibration.txt')
 RECEIPT = 'calibration-owner.json'
 
 def calibration_hashes():
@@ -541,8 +606,10 @@ def settings_plan():
         keep.remove('spread-mode.txt')
     if 'spread-deadzone.txt' in keep and (STATE/'spread-deadzone.txt').read_bytes().strip() not in (b'0', b'1'):
         keep.remove('spread-deadzone.txt')
-    for key in ('smoothing.txt','spread.txt'):
-        if key in keep and not re.fullmatch(rb'(?:[0-9]{1,2}|100)',(STATE/key).read_bytes().strip()):
+    for key,limit in (('smoothing.txt',200),('spread.txt',100)):
+        if key not in keep:continue
+        raw=(STATE/key).read_bytes().strip()
+        if not re.fullmatch(rb'[0-9]{1,3}',raw) or int(raw)>limit:
             keep.remove(key)
     if 'curl-mode.txt' in keep and not valid_mode((STATE/'curl-mode.txt').read_bytes()):
         keep.remove('curl-mode.txt')
@@ -631,10 +698,11 @@ def clean_install(tmp,permit,remove=False,verify=False):
         paths=owned_paths()
         trace('paths')
         keep,uncertain=settings_plan()
+        recovering=verify and not remove and driver_blocked()
         rid=None
         if not remove:
             manifest=json.loads((tmp/'payload.json').read_text())
-            if current_install(hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()):return False
+            if not recovering and current_install(hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()):return False
             rid,reference=prepare(tmp,'reference.bin' in keep)
         require(permit or not streaming(),'stream')
         registered=registrations()
@@ -644,6 +712,7 @@ def clean_install(tmp,permit,remove=False,verify=False):
         backup=Path(tempfile.mkdtemp(prefix='.frame-finger-migration-',dir=ROOT.parent))
         moved={}
         staging=False
+        recovery_started=False
         rebooting=False
         unit=sync_service() if verify else None
         was_enabled=bool(unit and call('systemctl','--user','is-enabled','--quiet',unit).returncode==0)
@@ -681,6 +750,9 @@ def clean_install(tmp,permit,remove=False,verify=False):
                 if unit:
                     if remove:require(call('systemctl','--user','disable','--now',unit).returncode==0,'remove')
                     else:require(call('systemctl','--user','enable',unit).returncode==0,'start')
+                if recovering:
+                    recovery_started=True
+                    change_block(tmp)
                 rebooting=True
                 restart_and_verify(remove)
                 (STATE/'pending-restart').unlink(missing_ok=True)
@@ -688,6 +760,12 @@ def clean_install(tmp,permit,remove=False,verify=False):
             quarantine_settings(moved.get(STATE),uncertain)
         except Exception:
             trace('rollback')
+            recovery_failed=False
+            if recovery_started and (not rebooting or not driver_blocked()):
+                try:change_block(tmp,restore=True)
+                except (Problem,OSError,sp.TimeoutExpired):
+                    recovery_failed=True
+                    trace('restore-block',1,0,'failed')
             # Restore the original paths, never launch a legacy uninstaller.
             try:
                 if staging:
@@ -707,13 +785,14 @@ def clean_install(tmp,permit,remove=False,verify=False):
                 if unit:
                     require(call('systemctl','--user','enable' if was_enabled else 'disable',unit).returncode==0,'restore')
                 if had_dashboard and active() and not rebooting:dashboard(tmp,'enable')
-                if rebooting:
+                if rebooting and not recovery_failed:
                     require(call('systemctl','--user','restart','steamvr.service',timeout=65).returncode==0,'restore')
                     if had_dashboard:dashboard(tmp,'enable')
             except Exception as error:
                 raise Problem('restore') from error
             shutil.rmtree(backup)
             trace("restored")
+            if recovery_failed:raise Problem('restore')
             raise
         shutil.rmtree(backup)
         trace('cleaned')
@@ -731,6 +810,7 @@ def manage(action,permit,expected):
         folder,version=check_release()
         if action=='disable' and not folder:return dict(version='none')
         if action=='enable' and not folder:raise Problem('absent')
+        if action=='enable' and driver_blocked():raise Problem('safe-mode')
     if action=='disable':
         require(permit or not streaming(),'stream')
         previous=(STATE/'curl-mode.txt').read_bytes()

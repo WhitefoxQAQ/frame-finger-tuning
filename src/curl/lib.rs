@@ -194,14 +194,16 @@ pub extern "C" fn framecurl_spread(percent: u32) {
         SPREAD.store(percent, Release);
     }
 }
-static SMOOTHING: AtomicU32 = AtomicU32::new(40);
+static SMOOTHING: AtomicU32 = AtomicU32::new(smoothing::DEFAULT);
 #[cfg_attr(not(test), no_mangle)]
 pub extern "C" fn framecurl_smoothing(percent: u32) {
-    if percent <= 100 {
+    if percent <= smoothing::MAX {
         SMOOTHING.store(percent, Release);
     }
 }
-static FALLBACK: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+static NATIVE_MASK: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+static METER_INDEX_PADS: [[AtomicU32; 2]; 2] =
+    [const { [const { AtomicU32::new(u32::MAX) }; 2] }; 2];
 static METER_JOINTS: [[AtomicU32; 2]; 2] = [const { [const { AtomicU32::new(u32::MAX) }; 2] }; 2];
 fn joints(side: usize) -> [i32; 2] {
     let stamp = METER_TIME[side].load(Acquire);
@@ -249,17 +251,27 @@ struct History {
     hand: Hand,
     raw: Hand,
     tracking: smoothing::Tracking,
+    press_lock: smoothing::PressLock,
     mode: u32,
 }
 static CACHE: [Mutex<Option<History>>; 2] = [const { Mutex::new(None) }; 2];
-fn thumb_settings(txt: &str) -> Option<[(f32, f32); 2]> {
+fn pad_settings(txt: &str, bumper: bool) -> Option<[(f32, f32); 2]> {
     let mut it = txt.split_whitespace();
-    if it.next()? != "FRAME_THUMB_1" {
+    if it.next()?
+        != if bumper {
+            "FRAME_BUMPER_1"
+        } else {
+            "FRAME_THUMB_1"
+        }
+    {
         return None;
     }
     let mut pair = [(0., 1.); 2];
     for v in &mut pair {
         let enabled = it.next()?.parse::<u32>().ok()?;
+        if bumper && it.next()?.parse::<u32>().ok()? > 1 {
+            return None;
+        }
         let low = it.next()?.parse::<u32>().ok()?;
         let high = it.next()?.parse::<u32>().ok()?;
         if enabled > 1 || low > 900 || !(250..=1000).contains(&high) || high < low + 50 {
@@ -273,13 +285,13 @@ fn thumb_settings(txt: &str) -> Option<[(f32, f32); 2]> {
 }
 #[cfg_attr(not(test), no_mangle)]
 pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
-    if out.is_null() || len != 74 {
+    if out.is_null() || len != 82 {
         return;
     }
-    let dest = std::slice::from_raw_parts_mut(out, 74);
+    let dest = std::slice::from_raw_parts_mut(out, 82);
     if ms() >= LOAD_THUMB.load(Relaxed) {
         LOAD_THUMB.store(ms() + 80, Relaxed);
-        apply_thumbs(SELECTED.get());
+        apply_pad_settings(SELECTED.get());
     }
     dest.fill(-1);
     if REF.get().is_none() {
@@ -321,6 +333,15 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
         let last = METER_TIME[side].load(Acquire);
         let fresh =
             last > 0 && ms().saturating_sub(last) < 120 && METER_MODE[side].load(Acquire) == mode;
+        if fresh && caps & (1 << side) != 0 {
+            for j in 0..2 {
+                let out = f32::from_bits(METER_INDEX_PADS[side][j].load(Relaxed));
+                if out.is_finite() {
+                    dest[74 + 2 * side + j] = (out * 1000.).round() as i32;
+                }
+                dest[78 + 2 * side + j] = (level.press[j] * 1000.).round() as i32;
+            }
+        }
         if level.target[0].is_some() {
             if let Some(mut p) = thumb::location(side, level.signal, level.contact, false) {
                 let packed = METER_PAD[side].load(Relaxed);
@@ -355,7 +376,16 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
 mod calibration_tests {
     #[test]
     fn thumb_settings_roundtrip() {
-        use super::thumb_settings;
+        use super::pad_settings;
+        let thumb_settings = |s: &str| pad_settings(s, false);
+        assert_eq!(
+            pad_settings("FRAME_BUMPER_1 1 0 260 860 0 1 100 660", true),
+            Some([(0.26, 0.86), (0., 1.)])
+        );
+        assert_eq!(
+            pad_settings("FRAME_BUMPER_1 1 0 900 905 1 1 100 900", true),
+            None
+        );
         assert_eq!(
             thumb_settings("FRAME_THUMB_1 1 100 800 0 250 900"),
             Some([(0.1, 0.8), (0., 1.)])
@@ -370,7 +400,7 @@ mod calibration_tests {
         }
     }
 }
-fn apply_thumbs(ids: [u32; 2]) {
+fn apply_pad_settings(ids: [u32; 2]) {
     separation::update(ids);
     thumb::update(
         fs::read_to_string(home().join("thumb-space.txt"))
@@ -379,9 +409,14 @@ fn apply_thumbs(ids: [u32; 2]) {
     );
     let cfg = fs::read_to_string(home().join("thumb-calibration.txt"))
         .ok()
-        .and_then(|v| thumb_settings(&v))
+        .and_then(|v| pad_settings(&v, false))
         .unwrap_or([(0., 1.); 2]);
+    let bumper = fs::read_to_string(home().join("bumper-calibration.txt"))
+        .ok()
+        .and_then(|v| pad_settings(&v, true))
+        .unwrap_or([(0.2, 1.); 2]);
     for (side, id) in ids.iter().enumerate() {
+        channels::framecurl_window(*id, channels::BUMPER as u32, bumper[side].0, bumper[side].1);
         channels::framecurl_window(*id, 0, cfg[side].0, cfg[side].1);
     }
 }
@@ -411,7 +446,7 @@ pub unsafe extern "C" fn framecurl_frame() {
     let t = ms();
     let devices = connected(t);
     let bound = bindings(t);
-    let roles = controller::candidates(p);
+    let roles = controller::candidates(p, devices);
     let previous = SELECTED.get();
     let samples = SEEN.each_ref().map(|n| n.swap(0, Relaxed));
     let mut recent = 0u64;
@@ -427,7 +462,7 @@ pub unsafe extern "C" fn framecurl_frame() {
             reset_side(side);
         }
     }
-    apply_thumbs(ids);
+    apply_pad_settings(ids);
     SELECTED.replace(ids);
     let mode = fs::read_to_string(home().join("curl-mode.txt"))
         .unwrap_or_default()
@@ -489,7 +524,7 @@ pub unsafe extern "C" fn framecurl_frame() {
         let t = METER_TIME[side].load(Acquire);
         if live && t != 0 && ms().saturating_sub(t) < 120 && METER_MODE[side].load(Acquire) == mode
         {
-            FALLBACK[side].load(Relaxed) as i32
+            NATIVE_MASK[side].load(Relaxed) as i32
         } else {
             -1
         }
@@ -570,9 +605,32 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
         mode,
     );
     let mut target = level.target;
-    let fallback = native::fill_missing(&mut target, mode, || {
-        native::curls(raw, &reference[side * 2], &reference[side * 2 + 1])
-    });
+    // Only project Valve joints when required for fallback or grip strength.
+    let mut incoming = None;
+    let mut estimate = || {
+        *incoming.get_or_insert_with(|| {
+            native::curls(raw, &reference[side * 2], &reference[side * 2 + 1])
+        })
+    };
+    let native_mask = native::fill_missing(&mut target, mode, &mut estimate);
+    // Hybrid mode still mixes mechanical travel once, regardless of the source.
+    if mode & 3 == 2 {
+        for i in 0..2 {
+            if native_mask & (1 << i) != 0 {
+                target[i + 1] = target[i + 1].map(|v| poses::value(v, level.press[i], true));
+            }
+        }
+    }
+    let previous = slot.as_ref().filter(|s| s.handle == h && s.mode == mode);
+    let dt = previous.map_or(0., |s| now.saturating_duration_since(s.when).as_secs_f32());
+    let mut press_lock = previous
+        .filter(|_| dt < 0.09)
+        .map(|s| s.press_lock)
+        .unwrap_or_default();
+    let mut index_pads = level.index_pads;
+    if mode & 3 != 0 {
+        press_lock.apply(level.press, &mut target, &mut index_pads);
+    }
     let mut extra = level.extra;
     // Keep the direct raw meter and three-zone thumb input unchanged.
     if target[0].is_none() && extra[0].is_some_and(|v| v > 0.) {
@@ -601,18 +659,16 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     } else {
         None
     };
-    let previous = slot.as_ref().filter(|s| s.handle == h && s.mode == mode);
-    let dt = previous.map_or(0., |s| now.saturating_duration_since(s.when).as_secs_f32());
     let mut tracking = previous.map(|s| s.tracking).unwrap_or_default();
     let smoothing = SMOOTHING.load(Acquire);
     // Unmapped fingers may still be curled in Valve's input. Use those
     // estimates only for grip strength and never overwrite their poses.
     let mut filtered = target;
     if extra[1].is_some() && mode & 4 == 0 {
-        let incoming = native::curls(raw, &reference[side * 2], &reference[side * 2 + 1]);
-        filtered[3..5].copy_from_slice(&incoming[2..4]);
+        filtered[3..5].copy_from_slice(&estimate()[2..4]);
     }
     tracking.apply(&mut filtered, &mut point, dt, smoothing);
+    tracking.index_pads(&mut index_pads, dt, smoothing);
     for (v, f) in target.iter_mut().zip(filtered) {
         if v.is_some() {
             *v = f;
@@ -660,6 +716,7 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
         hand: output,
         raw: *raw,
         tracking,
+        press_lock,
         mode,
     });
     drop(slot);
@@ -667,13 +724,16 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     if rc == 0 {
         #[cfg(target_os = "linux")]
         relay::publish(side, native::effective(mode) as u8, &output);
+        for (dest, v) in METER_INDEX_PADS[side].iter().zip(index_pads) {
+            dest.store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
+        }
         for (dest, v) in METER_JOINTS[side].iter().zip(extra) {
             dest.store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
         }
         for (dest, v) in METER_VALUES[side].iter().zip(target) {
             dest.store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
         }
-        FALLBACK[side].store(fallback, Relaxed);
+        NATIVE_MASK[side].store(native_mask, Relaxed);
         METER_PAD[side].store(
             point.map_or(u64::MAX, |p| {
                 ((p.lateral.to_bits() as u64) << 32) | p.forward.to_bits() as u64
@@ -821,7 +881,7 @@ fn native_skeleton_without_scalar_session_has_green_output_but_no_calibration_sa
     framecurl_skeleton_devices(1u64 << 53);
     let submit = || unsafe { smooth(ptr::null_mut(), 53u64 << 32 | 1, 1, hand.as_ptr(), 31) };
     assert_eq!(submit(), 0);
-    assert_eq!(FALLBACK[0].load(Acquire), 15);
+    assert_eq!(NATIVE_MASK[0].load(Acquire), 15);
     assert_eq!(COUNTS[0].load(Acquire), 1);
     for (i, expected) in [0.6, 0.4, 0.2, 0.8].into_iter().enumerate() {
         let v = f32::from_bits(METER_VALUES[0][i + 1].load(Acquire));

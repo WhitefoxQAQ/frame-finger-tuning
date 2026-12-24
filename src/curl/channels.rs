@@ -105,7 +105,9 @@ pub fn status(id: u32) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-static WINDOWS: [[AtomicU64; 5]; 64] = [const { [const { AtomicU64::new(0) }; 5] }; 64];
+// Slots 0..4 map thumb through pinky. Slot 5 is the independent bumper.
+pub const BUMPER: usize = 5;
+static WINDOWS: [[AtomicU64; 6]; 64] = [const { [const { AtomicU64::new(0) }; 6] }; 64];
 static SPREAD_DEADZONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg_attr(not(test), no_mangle)]
 pub extern "C" fn framecurl_spread_deadzone(on: bool) {
@@ -118,7 +120,7 @@ pub extern "C" fn framecurl_compensation(on: bool) {
 }
 #[cfg_attr(not(test), no_mangle)]
 pub extern "C" fn framecurl_window(id: u32, finger: u32, low: f32, high: f32) {
-    if id == 0 || id >= 64 || finger >= 5 {
+    if id == 0 || id >= 64 || finger > BUMPER as u32 {
         return;
     }
     let bits = if low >= 0. && high <= 1. && high - low >= 0.04999 {
@@ -137,8 +139,10 @@ fn calibrated(p: u64, c: f32) -> f32 {
     ((c - lo) / (hi - lo)).clamp(0., 1.)
 }
 pub struct Levels {
-    pub pads: [Option<f32>; 4],  // system, view/menu, bumper, trigger
-    pub extra: [Option<f32>; 2], // IP flexion and index spread, normalized
+    pub press: [f32; 2],
+    pub index_pads: [Option<f32>; 2], // calibrated trigger and bumper, before filtering
+    pub pads: [Option<f32>; 4],       // system, view/menu, bumper, trigger
+    pub extra: [Option<f32>; 2],      // IP flexion and index spread, normalized
     pub before: [Option<f32>; 2],
     pub windows: [i32; 4],
     pub policy: i32,
@@ -152,8 +156,7 @@ pub struct Levels {
     pub contact: f32,
     pub signal: [f32; 3],
 }
-// These two surfaces cover the same fingertip. Use one raw window for
-// calibration and curl. Preserve the separate readings for lateral spread.
+// The two surfaces share a finger but have separate calibration windows.
 fn index_contact(trigger: Option<f32>, bumper: Option<f32>) -> Option<f32> {
     match (trigger, bumper) {
         (Some(t), Some(b)) => Some(t.max(b)),
@@ -165,11 +168,8 @@ pub extern "C" fn framecurl_index_input(id: u32) -> i32 {
     if !(1..64).contains(&id) {
         return -1;
     }
-    let a = read(id as usize);
-    if a[15].is_none() {
-        return -1;
-    }
-    index_contact(a[0], a[15]).map_or(-1, |x| (x * 1000.).round() as i32)
+    // Only the trigger participates in index zero learning.
+    read(id as usize)[0].map_or(-1, |x| (x * 1000.).round() as i32)
 }
 pub fn levels(id: usize, mode: u32) -> Levels {
     let a = read(id);
@@ -191,6 +191,9 @@ pub fn levels(id: usize, mode: u32) -> Levels {
         .each_ref()
         .map(|v| if enabled { v.load(Acquire) } else { 0 });
     let mut mapped = std::array::from_fn(|j| input[j].map(|x| calibrated(ranges[j], x)));
+    let trigger_value = a[0].map(|x| calibrated(ranges[1], x));
+    let bumper_value = a[15].map(|x| calibrated(ranges[BUMPER], x));
+    mapped[1] = index_contact(trigger_value, bumper_value);
     let before = [mapped[3], mapped[4]];
     let windows = std::array::from_fn(|j| {
         let v = ranges[3 + j / 2];
@@ -234,19 +237,17 @@ pub fn levels(id: usize, mode: u32) -> Levels {
         // Never feed calibrated curl, mechanical travel, or native bones
         // back into the ratio. A registered, still untouched pad rests at zero.
         let bumper = a[15].or_else(|| (BANK[id][15].handle.load(Acquire) != 0).then_some(0.));
-        // Optionally remove the same resting floor from each electrode
-        // BEFORE taking their ratio. Full touch and trigger travel never enter.
-        let floor = if SPREAD_DEADZONE.load(Acquire) {
-            f32::from_bits((ranges[1] >> 32) as u32)
+        if SPREAD_DEADZONE.load(Acquire) {
+            thumb::index_spread(trigger_value, bumper_value.or(bumper))
         } else {
-            0.
-        };
-        let above = |v: f32| (v - floor).max(0.);
-        thumb::index_spread(a[0].map(above), bumper.map(above))
+            thumb::index_spread(a[0], bumper)
+        }
     } else {
         None
     };
     Levels {
+        press: [a[13].unwrap_or(0.), a[14].unwrap_or(0.)],
+        index_pads: [trigger_value, bumper_value],
         pads,
         extra: [ip, spread],
         contact,
@@ -415,15 +416,16 @@ mod tests {
         assert_eq!(x.pads, [Some(1.), Some(0.), Some(1.), Some(0.5)]);
         assert_eq!(x.raw[1], Some(1.));
         assert_eq!(x.target[1], Some(1.));
-        assert_eq!(framecurl_index_input(id), 1000);
+        assert_eq!(framecurl_index_input(id), 500);
         framecurl_window(id, 1, 0.2, 0.8);
+        framecurl_window(id, 5, 0.2, 0.8);
         framecurl_compensation(true);
         for (trigger, bumper, sign) in [(0.5, 0.1, -1.), (0.5, 0.5, 0.), (0.1, 0.5, 1.)] {
             framecurl_sample(h + 1, trigger);
             framecurl_sample(h + 12, bumper);
             let y = levels(32, 13);
             assert_eq!(y.raw[1], Some(0.5));
-            assert_eq!(framecurl_index_input(id), 500);
+            assert_eq!(framecurl_index_input(id), (trigger * 1000.).round() as i32);
             assert!((y.target[1].unwrap() - 0.5).abs() < 1e-5);
             let fan = y.extra[1].unwrap() - 0.5;
             assert!(if sign == 0. {
@@ -437,6 +439,7 @@ mod tests {
         }
         // Light contact drives spread across the entire default curl deadzone.
         framecurl_window(id, 1, 0.2, 1.);
+        framecurl_window(id, 5, 0.2, 1.);
         for (t, b, spread, curl) in [
             (0.2, 0., 0., 0.),
             (0.05, 0.15, 0.75, 0.),
@@ -457,6 +460,7 @@ mod tests {
             framecurl_sample(h + 12, b);
             for (lo, hi) in [(0., 1.), (0.25, 0.7), (0.45, 0.9)] {
                 framecurl_window(id, 1, lo, hi);
+                framecurl_window(id, 5, lo, hi);
                 for press in [0., 0.5, 1.] {
                     framecurl_sample(h + 5, press);
                     for mode in [13, 14, 29] {
@@ -495,6 +499,7 @@ mod tests {
             {
                 framecurl_window(id, 0, 0., 1.);
                 framecurl_window(id, 1, lo, hi);
+                framecurl_window(id, 5, lo, hi);
                 let y = levels(32, 13);
                 if j > 0 {
                     assert_eq!(y.target[1], Some(0.));
@@ -578,6 +583,7 @@ mod tests {
         );
         assert_eq!(levels(32, 5).extra[0], None);
         framecurl_window(id, 1, 0.30, 0.75);
+        framecurl_window(id, 5, 0.30, 1.);
         framecurl_sample(h + 1, 0.30);
         framecurl_sample(h + 12, 1.);
         let uncorrected = levels(32, 13);
@@ -590,11 +596,41 @@ mod tests {
         for (t, b, want) in [(0.30, 0.15, 0.5), (0.60, 0.3, 0.), (0.4, 0.6, 0.75)] {
             framecurl_sample(h + 1, t);
             framecurl_sample(h + 12, b);
-            for hi in [0.50, 1.] {
-                framecurl_window(id, 1, 0.3, hi);
-                assert!((levels(32, 13).extra[1].unwrap() - want).abs() < 1e-5);
-            }
+            framecurl_window(id, 1, 0.3, 1.);
+            assert!((levels(32, 13).extra[1].unwrap() - want).abs() < 1e-5);
         }
+        // A trigger spanning 30–60% should have full weight at 60%.
+        // The bumper stays at half its own 30–100% range.
+        framecurl_window(id, 1, 0.30, 0.60);
+        framecurl_sample(h + 12, 0.65);
+        for (trigger, ratio) in [(0.3, 1.), (0.45, 0.5), (0.60, 1. / 3.), (0.8, 1. / 3.)] {
+            framecurl_sample(h + 1, trigger);
+            let s = levels(32, 13);
+            assert!((s.extra[1].unwrap() - ratio).abs() < 1e-5);
+            assert_eq!(s.pads[3], Some(trigger));
+            assert_eq!(s.pads[2], Some(0.65));
+        }
+        framecurl_window(id, 5, 0.2, 0.9);
+        framecurl_sample(h + 1, 0.45);
+        framecurl_sample(h + 12, 0.55);
+        let split = levels(32, 13);
+        assert!((split.extra[1].unwrap() - 0.5).abs() < 1e-5);
+        assert!((split.target[1].unwrap() - 0.5).abs() < 1e-5);
+        assert_eq!(split.raw[1], Some(0.55));
+        assert_eq!(split.pads[3], Some(0.45));
+        assert_eq!(split.pads[2], Some(0.55));
+        framecurl_window(33, 5, 0., 0.4);
+        assert_eq!(levels(32, 13).extra, split.extra);
+        framecurl_window(id, 5, 0., 0.);
+        assert!((levels(32, 13).extra[1].unwrap() - 0.55 / 1.05).abs() < 1e-5);
+        framecurl_window(id, 5, 0.2, 0.9);
+        framecurl_window(id, 1, 0., 0.);
+        assert!((levels(32, 13).extra[1].unwrap() - 0.5 / 0.95).abs() < 1e-5);
+        framecurl_spread_deadzone(false);
+        assert!((levels(32, 13).extra[1].unwrap() - 0.55).abs() < 1e-5);
+        framecurl_spread_deadzone(true);
+        framecurl_sample(h + 1, 0.4);
+        framecurl_sample(h + 12, 0.6);
         framecurl_compensation(false);
         assert!((levels(32, 13).extra[1].unwrap() - 0.6).abs() < 1e-5);
         framecurl_spread_deadzone(false);

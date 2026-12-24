@@ -35,7 +35,7 @@ inline void smoothingSlider(cairo_t* cr,bool zh,int percent,bool drag,bool sprea
  using namespace finger_smoothing;
  const double y=spread?spreadY:finger_smoothing::y;
  const double end=spread?spreadRight:right;
- const double x=left+(end-left)*percent/100.;
+ const double x=left+(end-left)*percent/limit(spread);
  box(cr,26,y-32,1148,64,14,.09,.145,.19);
  fit(cr,46,y+8,152,24,spread?(zh?cj("手指开合","指の開き"):"Finger spread"):(zh?cj("手指平滑","指の平滑化"):"Smoothing"));
  fit(cr,194,y+9,92,27,std::to_string(percent)+"%",.38,.94,.78,true);
@@ -48,7 +48,7 @@ inline void smoothingSlider(cairo_t* cr,bool zh,int percent,bool drag,bool sprea
  }
  cairo_arc(cr,x,y,drag?18:15,0,6.283185);cairo_set_source_rgb(cr,.38,.94,.78);cairo_fill(cr);
  cairo_arc(cr,x,y,6,0,6.283185);cairo_set_source_rgb(cr,.06,.19,.20);cairo_fill(cr);
- fit(cr,end+21,y+7,55,18,"100",.70,.81,.90,true);
+ fit(cr,end+21,y+7,55,18,std::to_string(limit(spread)),.70,.81,.90,true);
  if(!spread)fit(cr,994,y-2,163,17,(zh?cj("全指防抖 · 0% 关","全指補正 · 0% オフ"):"All fingers · 0% off"),.80,.88,.94,true);
  if(!spread)fit(cr,994,y+20,163,16,(zh?cj("越平滑，延迟越高","強いほど遅延増"):"Smoother = more lag"),.65,.77,.88,true);
 }
