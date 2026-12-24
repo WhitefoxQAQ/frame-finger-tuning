@@ -15,19 +15,24 @@ const DELAY: Duration = Duration::from_millis(18);
 // the interpolation window without requiring a switch to native poses.
 const SEGMENT: Duration = Duration::from_millis(75);
 const HOLD: Duration = Duration::from_millis(150);
+#[cfg(windows)]
 #[link(name = "winmm")]
 extern "system" {
     fn timeBeginPeriod(ms: u32) -> u32;
     fn timeEndPeriod(ms: u32) -> u32;
 }
+// Windows: winmm high-resolution timer granularity. Linux: no
+// equivalent API is needed; the 10 ms sleep loop is sufficient.
 struct Timer(bool);
 impl Drop for Timer {
     fn drop(&mut self) {
+        #[cfg(windows)]
         if self.0 {
             unsafe {
                 timeEndPeriod(1);
             }
         }
+        let _ = self.0;
     }
 }
 fn f(p: &Packet, k: usize) -> f32 {
@@ -227,7 +232,14 @@ fn run(
             held_ticks += 1;
         }
         if flags != 0 && !timer.0 {
-            timer = Timer(unsafe { timeBeginPeriod(1) == 0 })
+            #[cfg(windows)]
+            {
+                timer = Timer(unsafe { timeBeginPeriod(1) == 0 })
+            }
+            #[cfg(not(windows))]
+            {
+                timer = Timer(true)
+            }
         }
         if flags == 0 && timer.0 {
             timer = Timer(false)

@@ -1,7 +1,7 @@
 //! Check public release metadata only, never fetch or launch an executable.
-use std::{
-    env, os::windows::process::CommandExt, path::PathBuf, process::Command, sync::mpsc, thread,
-};
+use std::{env, path::PathBuf, process::Command, sync::mpsc, thread};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 const API: &str = "https://api.github.com/repos/WhitefoxQAQ/frame-finger-tuning/releases/latest";
 pub const PAGE: &str = "https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/latest";
 
@@ -32,12 +32,19 @@ fn release(data: &[u8], local: &str) -> Result<Option<String>, ()> {
     )
 }
 fn query() -> Result<Option<String>, ()> {
-    let system = PathBuf::from(env::var_os("SystemRoot").ok_or(())?);
-    if !system.is_absolute() {
-        return Err(());
-    }
-    let response = Command::new(system.join("System32/curl.exe"))
-        .creation_flags(0x08000000)
+    #[cfg(windows)]
+    let mut cmd = {
+        let system = PathBuf::from(env::var_os("SystemRoot").ok_or(())?);
+        if !system.is_absolute() {
+            return Err(());
+        }
+        let mut c = Command::new(system.join("System32/curl.exe"));
+        c.creation_flags(0x08000000);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = Command::new("curl");
+    let response = cmd
         .args([
             "--disable",
             "--silent",
