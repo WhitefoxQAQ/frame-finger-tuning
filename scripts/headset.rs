@@ -82,6 +82,12 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         "ref-age" => "Last background attempt",
         "ref-asset" => "SteamVR hand_right_poses.glb fallback",
         "smoothing" => "Smoothing + stabilization",
+        "switch-last" | "switch-previous" | "switch-writes" | "switch-saved" | "switch-live"
+        | "switch-driver" => "Correction",
+        "jump-left-0" | "jump-left-1" | "jump-left-2" | "jump-left-3" | "jump-left-4"
+        | "switch-left" => "Left",
+        "jump-right-0" | "jump-right-1" | "jump-right-2" | "jump-right-3" | "jump-right-4"
+        | "switch-right" => "Right",
         "auto-left" => "Left",
         "auto-right" => "Right",
         "bind-left-waiting"
@@ -188,7 +194,9 @@ fn diagnostic(line: &[u8]) -> Option<String> {
     let ms = parts.next()?.parse::<u32>().ok()?;
     let reason = parts.next()?;
     if parts.next().is_some()
-        || !(-255..=if matches!(key, "ref-retry" | "ref-age") {
+        || !(-255..=if key.starts_with("jump-") {
+            600000
+        } else if matches!(key, "ref-retry" | "ref-age") {
             999999
         } else if key.starts_with("ref-") || key.starts_with("dash-") {
             9999
@@ -231,6 +239,44 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         )
     {
         return None;
+    }
+    if key.starts_with("switch-") || key.starts_with("jump-") {
+        if code < 0 || reason != "ok" {
+            return None;
+        }
+        let fingers = ["thumb", "index", "middle", "ring", "pinky", "bumper"];
+        let selected = |mask: u32| {
+            fingers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, name)| (mask & (1 << i) != 0).then_some(*name))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        return Some(match key {
+            "switch-last" | "switch-previous" if code <= 1 && ms < 4096 => format!(
+                "Frame · UI {key} correction={code} enabled L=[{}] R=[{}]",
+                selected(ms & 63),
+                selected(ms >> 6)
+            ),
+            "switch-writes" => {
+                format!("Frame · panel log write failures live_profile={code} request={ms}")
+            }
+            "switch-saved" | "switch-live" | "switch-driver" if code <= 1 && ms == 0 => {
+                format!("Frame · {key} correction={code}")
+            }
+            _ if key.starts_with("jump-") => {
+                let finger = fingers.get(key.rsplit('-').next()?.parse::<usize>().ok()?)?;
+                format!(
+                    "Frame · {task} {finger} ~60s steps >=20pp within 30ms: raw={code} output={ms}"
+                )
+            }
+            "switch-left" | "switch-right" if (1..=4).contains(&code) => format!(
+                "Frame · {task} {} ~60s native curl source changes={ms}",
+                fingers[code as usize]
+            ),
+            _ => return None,
+        });
     }
     if matches!(key, "auto-left" | "auto-right") {
         if !(0..=15).contains(&code) {
@@ -1263,6 +1309,32 @@ mod tests {
             assert!(problem(code).contains("SteamOS"));
         }
         assert_ne!(problem("dashboard"), problem("install"));
+    }
+    #[test]
+    fn tracking_summaries_are_bounded_and_labelled() {
+        assert!(diagnostic(b"FFT1 jump-right-4 512 9 ok")
+            .unwrap()
+            .contains("Right pinky ~60s steps >=20pp within 30ms: raw=512 output=9"));
+        assert!(diagnostic(b"FFT1 switch-left 3 7 ok")
+            .unwrap()
+            .contains("Left ring ~60s native curl source changes=7"));
+        assert!(diagnostic(b"FFT1 switch-last 1 81 ok")
+            .unwrap()
+            .contains("L=[thumb,pinky] R=[thumb]"));
+        assert!(diagnostic(b"FFT1 switch-writes 1 2 ok")
+            .unwrap()
+            .contains("live_profile=1 request=2"));
+        for bad in [
+            "jump-right-5 1 2",
+            "jump-left-2 -1 1",
+            "jump-left-0 600001 1",
+            "switch-left 0 1",
+            "switch-saved 2 0",
+            "switch-last 1 4096",
+            "switch-live 0 0 ok extra",
+        ] {
+            assert!(diagnostic(format!("FFT1 {bad} ok").as_bytes()).is_none());
+        }
     }
     #[test]
     fn valid_versions() {

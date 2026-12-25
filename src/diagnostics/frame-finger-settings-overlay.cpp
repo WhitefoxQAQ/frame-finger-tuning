@@ -411,8 +411,10 @@ int main(int argc,char** argv){
     auto zoneCfg=live_meter::zones(zonePath);
     const auto thumbPath=directory+"/thumb-calibration.txt";
     auto thumbs=live_meter::read(thumbPath);
+    int previousSwitches=-1;
     bool quickPage=true,wasBusy=false;
     panel::Confirmation exitMenu;
+    panel::TogglePress togglePress;
     const auto showReqPath=directory+"/show-panel.req";
     int thumbCapture=0,thumbDone=0,singleRow=-1;
     int maxRow=-1;
@@ -581,6 +583,7 @@ int main(int argc,char** argv){
 #endif
     auto hidePanel=[&](const char* reason){
         if(wake.hidden)return;
+        togglePress.cancel();
         exitMenu.cancel();
         wake.hide();
         cleanup.release(*overlay);
@@ -606,6 +609,7 @@ int main(int argc,char** argv){
         const bool meterVisible=!wake.hidden&&cleanup.main&&overlay->IsOverlayVisible(cleanup.main);
         if(waitingVisible&&meterVisible){tracePanel("visible",0);waitingVisible=false;}
         if(!meterVisible&&dragging!=Slider::None)finishSlider();
+        if(!meterVisible)togglePress.cancel();
         if(meterVisible!=wasVisible){wasVisible=meterVisible;dirty=true;meterBus.visible(meterVisible);}
         if(meterVisible&&heartbeatNow>=nextDisplay){
             nextDisplay=heartbeatNow+std::chrono::milliseconds(15);
@@ -719,6 +723,18 @@ int main(int argc,char** argv){
 #ifdef FRAME_UI_ALL_FINGERS_BETA
         if(heartbeatNow>=nextHousekeeping){
             nextHousekeeping=heartbeatNow+std::chrono::milliseconds(meterVisible?60:250);
+            // Only record changes to the switches, never individual sensor readings.
+            int switches=profile.requested?4096:0;
+            for(unsigned hand=0;hand<2;++hand){
+                int mask=thumbs[hand].enabled|(bumpers[hand].enabled<<5);
+                for(unsigned finger=0;finger<4;++finger)
+                    if(profile.fingers[4*hand+finger].selected)mask|=2<<finger;
+                switches|=mask<<(6*hand);
+            }
+            if(switches!=previousSwitches){
+                tracePanel("correctionState",switches);
+                previousSwitches=switches;
+            }
             {
                 std::error_code ec;
                 if(wake.hidden){
@@ -769,12 +785,12 @@ int main(int argc,char** argv){
                 );
                 if(command!=frame_compat_ui::Command::None){
                     const char* file=command==frame_compat_ui::Command::Observe?"observe-request.txt":"observe-activate.txt";
-                    if(!frame_settings::saveFile(directory+"/beta-live-profile.txt",profile)||
-                       !writeObservationRequest(directory,file,heartbeatSession)){
-                        compatFlow.failed();profile.requested=false;++profileRevision;
-                        frame_settings::saveFile(directory+"/beta-live-profile.txt",profile);
-                        frame_settings::saveFile(path,profile);
-                        message=chinese?cj("无法保存补偿请求。","補正要求を保存できません。"):"Could not save correction request.";
+                    const int result=compatFlow.publish(profile,
+                        [&](const auto& current){return frame_settings::saveFile(directory+"/beta-live-profile.txt",current);},
+                        [&]{return writeObservationRequest(directory,file,heartbeatSession);});
+                    if(result){
+                        tracePanel("correctionWrite",result);
+                        message=chinese?cj("补偿请求写入失败，已保留设置。","補正要求の保存に失敗しました。設定は保持されます。"):"Correction request failed. Settings kept.";
                     }
                     dirty=true;
                 }
@@ -862,9 +878,17 @@ int main(int argc,char** argv){
             const auto over=!canSlide?Slider::None:finger_smoothing::hit(slideX,slideY)?Slider::Smoothing:
                  finger_smoothing::hit(slideX,slideY,finger_smoothing::spreadY)?Slider::Spread:Slider::None;
             if(event.eventType==vr::VREvent_MouseButtonDown){
+                togglePress.cancel();
+                for(const auto& b:buttons){
+                    if(slideX>=b.x&&slideX<b.x+b.w&&slideY>=b.y&&slideY<b.y+b.h){
+                        if(panel::correctionToggle(b.action))togglePress.down(b.action,event.trackedDeviceIndex);
+                        break;
+                    }
+                }
                 if(over!=Slider::None){sliderDevice=event.trackedDeviceIndex;dragging=over;dirty=true;setSlider(slideX);}
                 continue;
             }
+            const int pressed=togglePress.release(event.trackedDeviceIndex);
             if(dragging!=Slider::None||over!=Slider::None){
                 if(dragging==Slider::None)dragging=over;
                 setSlider(slideX);finishSlider();continue;
@@ -872,6 +896,7 @@ int main(int argc,char** argv){
             double x=event.data.mouse.x,y=height-event.data.mouse.y;
             for(const auto& button:buttons)if(x>=button.x&&x<button.x+button.w&&y>=button.y&&y<button.y+button.h){
                 int action=button.action;
+                if(panel::correctionToggle(action)&&pressed!=action)break;
                 if((pairStep>=0||thumbCapture||batchPrepareUntil||fullTouchAt||!pendingLearnId.empty())&&action!=701){break;}
                 const bool armed=exitMenu.until.has_value();
                 const auto choice=exitMenu.click(action,std::chrono::steady_clock::now());

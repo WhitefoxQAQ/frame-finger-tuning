@@ -114,6 +114,9 @@ pub extern "C" fn framecurl_spread_deadzone(on: bool) {
     SPREAD_DEADZONE.store(on, Release);
 }
 static COMPENSATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn compensation_enabled() -> bool {
+    COMPENSATE.load(Acquire)
+}
 #[cfg_attr(not(test), no_mangle)]
 pub extern "C" fn framecurl_compensation(on: bool) {
     COMPENSATE.store(on, Release)

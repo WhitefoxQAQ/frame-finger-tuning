@@ -32,7 +32,18 @@ int main(){
     for(auto state:{"","rejected","restore_failed","stopped","known"})
         assert(off.next(state,true)==Command::None);
     assert(off.next("structurally_compatible",true)==Command::Observe);
-    off.failed();
-    assert(off.next("verified",true)==Command::None);
-    assert(off.next("structurally_compatible",true)==Command::None);
+    struct Settings{bool requested,thumb,pinky;};
+    Settings settings{true,true,true};
+    int writes=0;
+    auto send=[&]{++writes;return false;};
+    assert(off.publish(settings,[](const Settings&){return false;},send)==1);
+    assert(writes==0);
+    assert(off.publish(settings,[](const Settings& s){return s.requested;},send)==2);
+    assert(writes==1&&settings.requested&&settings.thumb&&settings.pinky);
+    for(int i=0;i<3;++i)assert(off.next("structurally_compatible",true)==Command::None);
+    assert(off.next("structurally_compatible",true)==Command::Observe);
+    assert(off.publish(settings,[](const Settings&){return true;},[]{return true;})==0);
+    assert(off.next("verified",true)==Command::Activate);
+    for(int i=0;i<10;++i)assert(off.next("verified",false)==Command::None);
+    for(int i=0;i<10;++i)assert(off.next("rejected",true)==Command::None);
 }

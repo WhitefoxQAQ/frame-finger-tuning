@@ -2,7 +2,7 @@
 import math, struct, shutil, fcntl, hashlib, io, json, os, platform, re, signal, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
-VERSION = '1.1.3'
+VERSION = '1.1.4-alpha'
 LEGACY = {
     'ab501a32819b6f5057511cea389fb8a8294b2ee17e1936b2f2380530baccfec6':'0.4.1',
     '433e1685fc2fa8a99d9cf02c73cf3a7ab084933ebbd8c86a5832ef3b1a624ad3':'0.5.0',
@@ -379,7 +379,33 @@ def dashboard_failed(result):
     return any(re.fullmatch(rb'FFT1 dashboard-register (?:[1-9][0-9]{0,3}|-[0-9]{1,4}) [0-9]{1,6} [a-z]{1,16}',line)
                for line in (result.stderr or b'').splitlines()[:100])
 
+def correction_details():
+    # Keep only numeric status fields. Never copy a profile or free-form panel log.
+    path=STATE/'panel-wake.log'
+    try:
+        if path.is_file() and not path.is_symlink() and path.stat().st_size<=66000:
+            states=[]
+            failures=[0,0]
+            for line in path.read_bytes().splitlines():
+                m=re.fullmatch(rb'panel correction(State|Write) code=(\d{1,4}) remaining=\d{1,3}',line)
+                if not m:continue
+                code=int(m[2])
+                if m[1]==b'State' and code<8192:states.append(code)
+                if m[1]==b'Write' and code in (1,2):failures[code-1]+=1
+            for i,value in enumerate(reversed(states[-2:])):
+                trace('switch-previous' if i else 'switch-last',value>>12,value&4095)
+            if any(failures):trace('switch-writes',min(255,failures[0]),failures[1])
+    except OSError:pass
+    for name,key in [('preferences.txt','switch-saved'),('beta-live-profile.txt','switch-live')]:
+        path=STATE/name
+        try:
+            if not path.is_file() or path.is_symlink() or path.stat().st_size>4096:continue
+            data=path.read_bytes()
+            if valid_profile(data):trace(key,int(data.split()[1]))
+        except OSError:pass
+
 def input_details():
+    correction_details()
     # Diagnostic only. Never infer a controller collision from silent sensors.
     def recent(name,limit):
         p=STATE/name
@@ -399,7 +425,17 @@ def input_details():
         return
     flags=status.split()
     trace('caps-state',int('linked=true' in flags)+2*int('live=true' in flags)+4*int('refs_ready=true' in flags))
+    for token in flags:
+        if token in ('correction=0','correction=1'):trace('switch-driver',int(token[-1]))
     for side in ('left','right'):
+        changes=re.search(r'(?:^| )changes_'+side+r'=([0-9,;]{1,180})(?=\s|$)',status)
+        if changes:
+            rows=changes[1].split(';')
+            if len(rows)==5 and all(re.fullmatch(r'\d{1,6},\d{1,6},\d{1,6}',row) for row in rows):
+                for digit,row in enumerate(rows):
+                    raw,out,source=map(int,row.split(','))
+                    trace(f'jump-{side}-{digit}',min(600000,raw),min(600000,out))
+                    if source:trace('switch-'+side,digit,min(600000,source))
         # Only forward bounded fields. The driver uses 64 for no controller.
         route=re.search(r'(?:^| )route_'+side+r'=(\d{1,2}),(\d{1,2}),(waiting|scalar|native|connected),([0-9a-f]{1,16}),([0-9a-f]{1,16}),(\d{1,9}),(\d{1,9})(?=\s|$)',status)
         if route:

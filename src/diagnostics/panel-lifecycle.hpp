@@ -8,6 +8,21 @@ using Time = std::chrono::steady_clock::time_point;
 using namespace std::chrono_literals;
 constexpr int ask = 102, background = 107, quit = 108;
 constexpr bool finger(int action) { return action >= 0 && action < 32; }
+constexpr bool correctionToggle(int action) {
+    return action == 100 || (finger(action) && action % 4 == 0)
+        || action == 500 || action == 510 || action == 730 || action == 740;
+}
+struct TogglePress {
+    int action = -1;
+    unsigned device = 0;
+    void cancel() { action = -1; }
+    void down(int hit, unsigned source) { action = hit; device = source; }
+    int release(unsigned source) {
+        const int hit = source == device ? action : -1;
+        cancel();
+        return hit;
+    }
+};
 
 enum class Choice { Ignore, Redraw, Hide, Exit, Other };
 struct Confirmation {

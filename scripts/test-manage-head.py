@@ -406,6 +406,27 @@ class Lifecycle(unittest.TestCase):
             m.input_details()
             log.assert_called_with('caps-stale')
 
+    def test_tracking_summaries_do_not_forward_free_text(self):
+        m.STATE.mkdir(parents=True,exist_ok=True)
+        (m.STATE/'preferences.txt').write_text(PROFILE)
+        (m.STATE/'beta-live-profile.txt').write_text(PROFILE.replace('PROFILE_4 1','PROFILE_4 0'))
+        (m.STATE/'panel-wake.log').write_text(
+            'panel correctionState code=8191 remaining=0\npanel correctionWrite code=2 remaining=0\n'
+            'panel correctionState code=4177 remaining=0\npanel correctionState code=9999 remaining=0\nprivate\n')
+        (m.STATE/'curl-status.txt').write_text(
+            'correction=0 changes_left=512,9,0;0,0,0;0,0,0;0,0,7;0,0,0 changes_right=private')
+        with patch.object(m,'trace') as log:
+            m.input_details()
+            log.assert_any_call('switch-previous',1,4095)
+            log.assert_any_call('switch-last',1,81)
+            log.assert_any_call('switch-writes',0,1)
+            log.assert_any_call('switch-saved',1)
+            log.assert_any_call('switch-live',0)
+            log.assert_any_call('switch-driver',0)
+            log.assert_any_call('jump-left-0',512,9)
+            log.assert_any_call('switch-left',3,7)
+            self.assertNotIn('private',str(log.call_args_list))
+            self.assertNotIn('jump-right',str(log.call_args_list))
     def test_route_binding_diagnostics(self):
         m.STATE.mkdir(parents=True,exist_ok=True)
         path=m.STATE/'curl-status.txt'

@@ -1,6 +1,7 @@
 //! Steam Frame. In-process OpenVR add-on, loaded by vrpathreg.
 mod channels;
 mod controller;
+mod diagnostics;
 mod filter;
 mod native;
 mod poses;
@@ -246,6 +247,7 @@ pub extern "C" fn framecurl_observations(id: u32) -> u64 {
 static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 static LARGEST: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 struct History {
+    reading: diagnostics::Reading,
     when: Instant,
     handle: u64,
     hand: Hand,
@@ -576,7 +578,9 @@ pub extern "C" fn framecurl_maintenance() {
             roles[i] & devices
         )
     });
-    report(&format!("mode={mode} route_left={left_route} route_right={right_route} connected={devices:x} recent_bones={recent:x} relay=direct strength={strength} ip_L_R={lip},{rip} spread_L_R={lspread},{rspread} auto_native_L_R={lf},{rf} scalar_hands={scalar_hands} hands={hands} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
+    let [changes_left, changes_right] = diagnostics::HANDS.each_ref().map(|s| s.summary(t));
+    let correction = channels::compensation_enabled() as u8;
+    report(&format!("mode={mode} correction={correction} changes_left={changes_left} changes_right={changes_right} route_left={left_route} route_right={right_route} connected={devices:x} recent_bones={recent:x} relay=direct strength={strength} ip_L_R={lip},{rip} spread_L_R={lspread},{rspread} auto_native_L_R={lf},{rf} scalar_hands={scalar_hands} hands={hands} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
 }
 unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: u32) -> i32 {
     let Some(&orig) = ORIG.get() else { return 1 };
@@ -734,7 +738,16 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
             }
         }
     }
+    let reading = diagnostics::Reading {
+        raw: level.raw,
+        output: target,
+        native: native_mask,
+    };
+    if let Some(old) = previous {
+        diagnostics::HANDS[side].observe(&old.reading, &reading, dt);
+    }
     *slot = Some(History {
+        reading,
         when: now,
         handle: h,
         hand: output,

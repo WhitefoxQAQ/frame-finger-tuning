@@ -100,6 +100,11 @@ fn heartbeat_detail(raw: &str, age_ms: u64, current_pid: Option<u32>) -> String 
         if let Some(v) = pair_field(raw, "callback_calls=") {
             out.push_str(&format!(" callbacks={v:?}"));
         }
+        for key in ["fallbacks=", "resumes="] {
+            if let Some(v) = pair_field(raw, key) {
+                out.push_str(&format!(" {key}{v:?}"));
+            }
+        }
         if let Some(v) = pair_field(raw, "callback_max_us=") {
             out.push_str(&format!(" callback_max_us={v:?}"));
         }

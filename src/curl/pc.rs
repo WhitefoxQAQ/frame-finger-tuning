@@ -140,6 +140,22 @@ static LAST_ID: AtomicU32 = AtomicU32::new(64);
 static FRAME_CALLS: AtomicU64 = AtomicU64::new(0);
 static FRAME_SKIPPED: AtomicU64 = AtomicU64::new(0);
 static OBSERVED: AtomicU64 = AtomicU64::new(0);
+// Count transitions, not the number of callbacks in a long idle period.
+static LAST_MAPPED: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+static FALLBACKS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static RESUMES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+fn observe_delivery(side: usize, mapped: bool) {
+    let state = if mapped { 2 } else { 1 };
+    match (LAST_MAPPED[side].swap(state, Relaxed), state) {
+        (2, 1) => {
+            FALLBACKS[side].fetch_add(1, Relaxed);
+        }
+        (1, 2) => {
+            RESUMES[side].fetch_add(1, Relaxed);
+        }
+        _ => {}
+    }
+}
 const BUILD: &str = match option_env!("FRAME_DRIVER_BUILD") {
     Some(v) => v,
     None => "dev",
@@ -326,6 +342,19 @@ fn reused_index_never_inherits_the_old_role() {
     assert_eq!(d.refresh(4, |m| [0, m]), [64, 2]);
 }
 #[test]
+fn delivery_counts_transitions_not_idle_frames() {
+    let _serial = FRAME_TEST.lock().unwrap();
+    let initial = FALLBACKS[0].load(Relaxed);
+    let resumed = RESUMES[0].load(Relaxed);
+    LAST_MAPPED[0].store(0, Relaxed);
+    for state in [true, true, false, false, true, true] {
+        observe_delivery(0, state);
+    }
+    assert_eq!(FALLBACKS[0].load(Relaxed), initial + 1);
+    assert_eq!(RESUMES[0].load(Relaxed), resumed + 1);
+    LAST_MAPPED[0].store(0, Relaxed);
+}
+#[test]
 fn busy_stream_skips_frame_without_blocking() {
     let _serial = FRAME_TEST.lock().unwrap();
     let _busy = STREAM.lock().unwrap();
@@ -426,10 +455,12 @@ unsafe extern "C" fn pose(this: P, h: u64, range: i32, bones: *const Bone, n: u3
         return pass();
     };
     let Some(lock) = POSE[s].read() else {
+        observe_delivery(s, false);
         return pass();
     };
     let Some(src) = lock.as_ref() else {
         drop(lock);
+        observe_delivery(s, false);
         return pass();
     };
     let call_started = Instant::now();
@@ -456,6 +487,7 @@ unsafe extern "C" fn pose(this: P, h: u64, range: i32, bones: *const Bone, n: u3
     update_max(&MAX_ORIGINAL_US[s], original_us);
     update_max(&MAX_CALLBACK_US[s], callback_us);
     if rc == 0 {
+        observe_delivery(s, true);
         COUNT[s].fetch_add(1, Relaxed);
     }
     rc
@@ -701,6 +733,7 @@ unsafe fn frame_inner(_: P) {
             previous_id == ids[j] && ids[j] < 64,
         );
         if previous_id != ids[j] {
+            LAST_MAPPED[j].store(0, Relaxed);
             POSE[j].publish(None);
         } else if ids[j] < 64 && counts[j] != s.previous[j] {
             submitted |= 1 << j;
@@ -725,7 +758,9 @@ unsafe fn frame_inner(_: P) {
     let callback_total = CALLBACKS.each_ref().map(|v| v.load(Relaxed));
     let callback_max = MAX_CALLBACK_US.each_ref().map(|v| v.load(Relaxed));
     let original_max = MAX_ORIGINAL_US.each_ref().map(|v| v.load(Relaxed));
-    let status = format!("pid={} ready devices={ids:?} active={active:?} received={received} synced={synced} packets={} mode={} hands={} seen={} id={} submitted={counts:?} left_hz={:.2} right_hz={:.2} driver_build={BUILD} timed=1 stale_udp={} backlog={} frame_calls={} skipped={} frame_max_us={} property_max_us={} properties={} callback_calls={callback_total:?} callback_max_us={callback_max:?} original_max_us={original_max:?}{owner}",
+    let fallbacks = FALLBACKS.each_ref().map(|v| v.load(Relaxed));
+    let resumes = RESUMES.each_ref().map(|v| v.load(Relaxed));
+    let status = format!("pid={} ready devices={ids:?} active={active:?} received={received} synced={synced} packets={} mode={} hands={} seen={} id={} submitted={counts:?} left_hz={:.2} right_hz={:.2} driver_build={BUILD} timed=1 stale_udp={} backlog={} frame_calls={} skipped={} frame_max_us={} property_max_us={} properties={} callback_calls={callback_total:?} callback_max_us={callback_max:?} original_max_us={original_max:?} fallbacks={fallbacks:?} resumes={resumes:?}{owner}",
         std::process::id(),s.packets,s.mode,s.flags,SEEN.load(Relaxed),LAST_ID.load(Relaxed),hz[0],hz[1],
         s.stale,s.backlog,FRAME_CALLS.load(Relaxed),FRAME_SKIPPED.load(Relaxed),MAX_FRAME_US.load(Relaxed),MAX_PROPERTIES_US.load(Relaxed),QUERIES.load(Relaxed));
     s.live.publish(&status);

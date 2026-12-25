@@ -4,6 +4,16 @@
 
 int main() {
     using namespace panel;
+    TogglePress press;
+    for(int action:{100,500,510,12,28,730,740}){
+        assert(correctionToggle(action));
+        assert(press.release(1)!=action);
+        press.down(action,1);assert(press.release(2)!=action);
+        press.down(action,1);press.cancel();assert(press.release(1)!=action);
+        press.down(action,1);assert(press.release(1)==action);
+        assert(press.release(1)!=action);
+    }
+    assert(!correctionToggle(501)&&!correctionToggle(13)&&!correctionToggle(300));
     const Time t{};
     Confirmation c;
     assert(c.click(ask,t) == Choice::Redraw && c.countdown == 5);
